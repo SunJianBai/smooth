@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Key {
     /// The Windows key on its own.
     Win,
+    /// A passed-through external Win tap finished: bring the bar up, nothing more.
+    WinShown,
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
     Quick,
@@ -41,6 +43,10 @@ pub enum Key {
 pub static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 pub static WIN_ONLY: AtomicBool = AtomicBool::new(false);
 pub static WIN: AtomicBool = AtomicBool::new(false);
+/// Leave physical Win keys to an external start menu (Start11), and only show the bar on a tap.
+pub static EXTERNAL_WIN: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_HELD: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_USED: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
@@ -352,6 +358,22 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Send a Windows key tap that carries our marker, so Smooth's own hook lets it through and an
+/// external start menu (Start11) can open. Held for a moment: shells that watch the keyboard
+/// ignore a tap with no length to it.
+pub fn external_start() {
+    let win = |up: bool| unsafe {
+        let mut i = press(VK_LWIN, up);
+        i.Anonymous.ki.wScan = 0x5b;
+        i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+        i
+    };
+    std::thread::spawn(move || unsafe {
+        SendInput(&[win(false)], size_of::<INPUT>() as i32);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        SendInput(&[win(true)], size_of::<INPUT>() as i32);
+    });
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
@@ -363,6 +385,29 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let vk_now = VIRTUAL_KEY(k.vkCode as u16);
+                if EXTERNAL_WIN.load(Relaxed) {
+                    if matches!(vk_now, VK_LWIN | VK_RWIN) {
+                        if down {
+                            if !EXTERNAL_HELD.swap(true, Relaxed) {
+                                EXTERNAL_USED.store(false, Relaxed);
+                            }
+                        } else {
+                            EXTERNAL_HELD.store(false, Relaxed);
+                            if !EXTERNAL_USED.swap(false, Relaxed) {
+                                STATE.with_borrow(|(_, post)| {
+                                    if let Some(p) = post.as_ref() {
+                                        p(Key::WinShown);
+                                    }
+                                });
+                            }
+                        }
+                        return CallNextHookEx(None, code, w, l);
+                    }
+                    if down && EXTERNAL_HELD.load(Relaxed) {
+                        EXTERNAL_USED.store(true, Relaxed);
+                    }
+                }
                 let injected = k.flags.contains(LLKHF_INJECTED);
                 let on = On {
                     win_only: WIN_ONLY.load(Relaxed),

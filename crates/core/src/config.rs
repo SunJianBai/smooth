@@ -171,6 +171,9 @@ pub struct General {
     pub size: Size,
     pub replace_taskbar: bool,
     pub win_key: bool,
+    /// Standalone Win, Ctrl+Esc, Win+S and the bar's Start button hand over to an external
+    /// start menu (for example Start11) instead of opening Smooth's own Start panel.
+    pub external_start: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
@@ -373,6 +376,7 @@ impl Default for General {
             size: Size::Normal,
             replace_taskbar: true,
             win_key: true,
+            external_start: false,
             alt_tab: true,
             media_keys: true,
             clips_key: true,

@@ -1124,18 +1124,31 @@ impl App {
             }
         };
         match k {
+            Key::WinShown => {
+                if self.st.cfg.general.external_start {
+                    self.show_bar_for_start(None);
+                }
+            }
             Key::Win => {
                 if self.st.cfg.general.replace_taskbar && !self.run.hands_off {
                     smooth_platform::taskbar::cover();
                     self.after(Tick::Cover, 160);
                 }
-                if self.shown.panel.is_some() && !self.soft {
+                if self.st.cfg.general.external_start {
+                    self.external_start(None);
+                } else if self.shown.panel.is_some() && !self.soft {
                     self.close(true);
                 } else {
                     self.open_start_key();
                 }
             }
-            Key::Search => toggle(self, What::Start, false),
+            Key::Search => {
+                if self.st.cfg.general.external_start {
+                    self.external_start(None);
+                } else {
+                    toggle(self, What::Start, false);
+                }
+            }
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),

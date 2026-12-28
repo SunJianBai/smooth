@@ -234,6 +234,8 @@ pub struct App {
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// Until when an external start menu keeps the bar in view after it was called by key or button.
+    start_hold: Option<Instant>,
     charging: Charging,
     pub trying: Option<smooth_core::config::Feel>,
     pub game: bool,
@@ -351,6 +353,7 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            start_hold: None,
             charging: Charging::default(),
             trying: None,
             game: false,
@@ -1400,6 +1403,7 @@ impl App {
         let win_only = !self.run.hands_off && self.game && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
+        keys::EXTERNAL_WIN.store(g.external_start, Relaxed);
         let alt_tab = !self.run.hands_off && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
@@ -1611,7 +1615,7 @@ impl App {
                 self.revealed = Some(id);
             }
             if self.revealed == Some(id) {
-                let busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id) || held || self.in_tray_menu();
+                let busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id) || held || self.in_tray_menu() || self.start_hold.is_some_and(|t| Instant::now() < t);
                 if full || !away || (!busy && !self.near(s)) {
                     self.revealed = None;
                 } else {
@@ -1741,6 +1745,32 @@ impl App {
     }
     pub fn screen(&self, id: isize) -> Option<&Overlay> {
         self.screens.iter().find(|s| s.m.id == id)
+    }
+
+    /// Bring the bar up for a moment and close any panel of ours, because an external start menu
+    /// is about to be on screen instead.
+    fn reveal_for_start(&mut self, monitor: Option<isize>) {
+        if self.shown.panel.is_some() || self.shown.menu.is_some() {
+            self.close(true);
+        }
+        let monitor = monitor.filter(|id| self.screen(*id).is_some()).unwrap_or_else(|| self.here());
+        if self.screen(monitor).is_some() {
+            self.revealed = Some(monitor);
+            self.start_hold = Some(Instant::now() + Duration::from_millis(2800));
+            self.look_around();
+        }
+    }
+
+    /// Hand the Start request to an external start menu (Start11) instead of opening our panel.
+    /// The synthetic Win key keeps our marker so Smooth's hook ignores it.
+    pub fn external_start(&mut self, monitor: Option<isize>) {
+        self.reveal_for_start(monitor);
+        smooth_platform::keys::external_start();
+    }
+
+    /// Physical Win was already handed straight to the external menu by the hook; just show the bar.
+    pub fn show_bar_for_start(&mut self, monitor: Option<isize>) {
+        self.reveal_for_start(monitor);
     }
 
     /// Open on the game's monitor even when the cursor is on another display.
