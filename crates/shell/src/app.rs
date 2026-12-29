@@ -232,13 +232,17 @@ pub struct App {
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
-    /// The screen where the pointer called the bar back.
-    pub revealed: Option<isize>,
+    /// The screens where the pointer (or an external start menu's hold) called the bar back.
+    pub revealed: Vec<isize>,
     /// Until when an external start menu keeps the bar in view after it was called by key or button.
     start_hold: Option<Instant>,
+    /// The screen whose bar the external start menu is holding up.
+    hold_monitor: Option<isize>,
     charging: Charging,
     pub trying: Option<smooth_core::config::Feel>,
     pub game: bool,
+    /// The screen the running game is on (the fallback `game && covered.is_empty()` applies only there).
+    game_monitor: Option<isize>,
     start_origin: Option<StartOrigin>,
     visible: bool,
     input_visible: bool,
@@ -352,11 +356,13 @@ impl App {
             tray_menu: None,
             covered: vec![],
             reached: vec![],
-            revealed: None,
+            revealed: vec![],
             start_hold: None,
+            hold_monitor: None,
             charging: Charging::default(),
             trying: None,
             game: false,
+            game_monitor: None,
             start_origin: None,
             visible: true,
             input_visible: false,
@@ -665,7 +671,10 @@ impl App {
             Tick::HideBar => self.aside(),
             Tick::Reveal => {
                 if let Some(s) = self.screens.iter().find(|s| self.can_reveal(s)) {
-                    self.revealed = Some(s.m.id);
+                    let id = s.m.id;
+                    if !self.revealed.contains(&id) {
+                        self.revealed.push(id);
+                    }
                     self.look_around();
                 }
             }
@@ -1364,6 +1373,9 @@ impl App {
     }
     pub fn start_over(&mut self) {
         self.release_start();
+        self.revealed.clear();
+        self.start_hold = None;
+        self.hold_monitor = None;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.preview = Default::default();
@@ -1547,6 +1559,7 @@ impl App {
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         let foreground = wins::foreground();
+        let menu_monitor = self.st.cfg.general.external_start.then(wins::external_start_menu_monitor).flatten();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let foreground_full = wins::fullscreen(front);
@@ -1563,7 +1576,10 @@ impl App {
                 covered.push(s.m.id);
             }
         }
-        let front_is_game = !covered.is_empty() && {
+        // While the external Start menu is on screen, the bar on every monitor must stay
+        // interactive (so the pointer can still call it at the edge of another screen);
+        // do not treat this moment as a game that swallows the mouse.
+        let front_is_game = menu_monitor.is_none() && !covered.is_empty() && {
             // A borderless game may not have a taskbar entry yet (or at all).
             let exe = self
                 .st
@@ -1577,7 +1593,7 @@ impl App {
             let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
             foreground_full.is_some() && known || wins::game_running()
         };
-        let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
+        let front_is_shell_overlay = menu_monitor.is_none() && self.game && !front_is_game && wins::shell_overlay(front);
         let game = self.start_origin.is_none() && step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
             self.game = game;
@@ -1593,6 +1609,13 @@ impl App {
             }
             self.dirty |= topic::CLOCK;
         }
+        if game {
+            if let Some(m) = foreground_full.or_else(|| covered.first().copied()).or_else(|| wins::monitor_of(front)) {
+                self.game_monitor = Some(m);
+            }
+        } else {
+            self.game_monitor = None;
+        }
         keys::FULLSCREEN.store(foreground_full.is_some() || game, Relaxed);
         self.covered = covered;
         // The settings stay open next to other windows, but not on top of a video.
@@ -1603,21 +1626,40 @@ impl App {
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
+        let now = Instant::now();
+        // Keep the bar up for as long as Start11's menu is on screen; the fixed hold only
+        // covers the moment before its window appears. Follow the monitor the menu is really
+        // on (in a fullscreen game the cursor position can be stale or on another display).
+        if self.st.cfg.general.external_start {
+            if let Some(monitor) = wins::external_start_menu_monitor() {
+                if self.screen(monitor).is_some() {
+                    if !self.revealed.contains(&monitor) {
+                        self.revealed.push(monitor);
+                    }
+                    self.hold_monitor = Some(monitor);
+                    self.start_hold = Some(now + Duration::from_millis(700));
+                }
+            }
+        }
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
-            let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
+            let holding = self.hold_monitor == Some(id) && self.start_hold.is_some_and(|t| now < t);
+            let game_full = self.game && self.covered.is_empty() && self.game_monitor == Some(id);
+            let full = (self.covered.contains(&id) || game_full) && !holding;
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // Check only the pointer while revealed, without enumerating windows.
             let held = !matches!(self.grab, crate::input::Grab::None);
-            if away && !full && s.side == Side::Here && (self.near(s) || held) && self.revealed.is_none() {
-                self.revealed = Some(id);
+            // Each screen keeps its own temporary reveal: holding the bar up on one monitor
+            // must not stop the pointer from calling the bar on another one.
+            if away && !full && s.side == Side::Here && (self.near(s) || held && self.depth(s).is_some()) && !self.revealed.contains(&id) {
+                self.revealed.push(id);
             }
-            if self.revealed == Some(id) {
-                let busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id) || held || self.in_tray_menu() || self.start_hold.is_some_and(|t| Instant::now() < t);
-                if full || !away || (!busy && !self.near(s)) {
-                    self.revealed = None;
+            if self.revealed.contains(&id) {
+                let busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id) || held || self.in_tray_menu() || holding;
+                if full || (!holding && !away) || (!busy && !self.near(s)) {
+                    self.revealed.retain(|x| *x != id);
                 } else {
                     self.after(Tick::HideBar, 60);
                 }
@@ -1635,7 +1677,7 @@ impl App {
             let side = Side::of(Scene {
                 compact,
                 away,
-                revealed: self.revealed == Some(id),
+                revealed: self.revealed.contains(&id),
                 used: panel == Some(false) && !shot && !compact_panel || panel.is_none() && menu && s.side != Side::Compact,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full) && !(compact && (compact_panel || menu)),
@@ -1753,10 +1795,17 @@ impl App {
         if self.shown.panel.is_some() || self.shown.menu.is_some() {
             self.close(true);
         }
-        let monitor = monitor.filter(|id| self.screen(*id).is_some()).unwrap_or_else(|| self.here());
+        let monitor = monitor
+            .filter(|id| self.screen(*id).is_some())
+            .or_else(|| wins::external_start_menu_monitor().filter(|id| self.screen(*id).is_some()))
+            .or_else(|| wins::fullscreen(wins::foreground()).filter(|id| self.screen(*id).is_some()))
+            .unwrap_or_else(|| self.here());
         if self.screen(monitor).is_some() {
-            self.revealed = Some(monitor);
-            self.start_hold = Some(Instant::now() + Duration::from_millis(2800));
+            if !self.revealed.contains(&monitor) {
+                self.revealed.push(monitor);
+            }
+            self.hold_monitor = Some(monitor);
+            self.start_hold = Some(Instant::now() + Duration::from_millis(5000));
             self.look_around();
         }
     }

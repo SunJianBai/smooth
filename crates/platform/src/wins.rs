@@ -65,6 +65,24 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
+/// Is Start11's Win10 Start menu on screen? Its host window belongs to Explorer and is a
+/// `DV2ControlHost` titled "Start menu"; the native Windows 11 menu uses other classes.
+pub fn external_start_menu_open() -> bool {
+    external_start_menu_monitor().is_some()
+}
+
+/// The monitor Start11's menu window is actually on, while it is on screen.
+pub fn external_start_menu_monitor() -> Option<isize> {
+    unsafe {
+        let h = FindWindowW(w!("DV2ControlHost"), w!("Start menu")).ok()?;
+        if !IsWindowVisible(h).as_bool() {
+            return None;
+        }
+        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+        (!m.is_invalid()).then_some(m.0 as isize)
+    }
+}
+
 /// A transparent window that lets clicks through.
 fn click_through(ex: WINDOW_EX_STYLE) -> bool {
     ex.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED)
@@ -476,6 +494,18 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
         return false;
     }
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
+}
+
+/// The monitor a window is on.
+pub fn monitor_of(h: isize) -> Option<isize> {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        (!m.is_invalid()).then_some(m.0 as isize)
+    }
 }
 
 /// The monitor a window covers completely, taskbar area included.

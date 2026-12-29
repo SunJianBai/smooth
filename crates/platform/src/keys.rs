@@ -385,9 +385,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let injected = k.flags.contains(LLKHF_INJECTED);
                 let vk_now = VIRTUAL_KEY(k.vkCode as u16);
                 if EXTERNAL_WIN.load(Relaxed) {
-                    if matches!(vk_now, VK_LWIN | VK_RWIN) {
+                    if !injected && matches!(vk_now, VK_LWIN | VK_RWIN) {
                         if down {
                             if !EXTERNAL_HELD.swap(true, Relaxed) {
                                 EXTERNAL_USED.store(false, Relaxed);
@@ -404,11 +405,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                         return CallNextHookEx(None, code, w, l);
                     }
-                    if down && EXTERNAL_HELD.load(Relaxed) {
+                    // Only a real key pressed while Win is held makes it a shortcut; injected
+                    // keys (from Start11, a game overlay, etc.) must not suppress WinShown.
+                    if down && !injected && EXTERNAL_HELD.load(Relaxed) {
                         EXTERNAL_USED.store(true, Relaxed);
                     }
                 }
-                let injected = k.flags.contains(LLKHF_INJECTED);
                 let on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     fullscreen: FULLSCREEN.load(Relaxed),

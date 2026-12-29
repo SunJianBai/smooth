@@ -569,6 +569,11 @@ impl Overlay {
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         self.mask(st);
+        // Hover previews live in our show window. An external start menu (Start11) sits in
+        // the topmost band too, so bring our windows back on top while such pictures are out.
+        if self.surfaces().any(|s| s.showing_pictures()) {
+            self.raise();
+        }
         Ok(())
     }
 

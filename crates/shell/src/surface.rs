@@ -1060,6 +1060,10 @@ impl Surface {
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         [Some(&self.page), self.twin.as_ref()].into_iter().flatten()
     }
+    /// Whether this surface is showing live pictures of windows (the taskbar hover previews).
+    pub fn showing_pictures(&self) -> bool {
+        self.pages().any(|p| !p.previews.is_empty())
+    }
     pub fn each<R>(&mut self, cx: &Cx, mut f: impl FnMut(&Cx, &mut Page, &What) -> Result<R>) -> Result<R> {
         if let Some(t) = &mut self.twin {
             f(&cx.other(), t, &self.what)?;
