@@ -155,12 +155,14 @@ fn still_gone(gone: &mut HashSet<u32>, present: &[u32], cleared: bool) {
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
+    let _ = tx.send(Cmd::Look);
     crate::util::thread("notifications", move || {
         let Ok(l) = UserNotificationListener::Current() else { return post(Event::Denied) };
         let allowed = |s: Result<UserNotificationListenerAccessStatus>| s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed);
         if !allowed(l.GetAccessStatus()) && !allowed(l.RequestAccessAsync().and_then(|a| a.join())) {
             post(Event::Denied);
         }
+        let mut ready = false;
         let mut last: Vec<Note> = vec![];
         // What there was at the last look, words or not.
         let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
@@ -197,7 +199,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     (cleared, forced) = (true, true);
                     looks.again();
                 }
-                Ok(Cmd::Look) => looks.again(),
+                Ok(Cmd::Look) => {
+                    forced = true;
+                    looks.again();
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
@@ -206,6 +211,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 continue;
             }
             if !allowed(l.GetAccessStatus()) {
+                if ready {
+                    post(Event::Denied);
+                    ready = false;
+                }
                 looks.again();
                 continue;
             }
@@ -213,6 +222,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 looks.again();
                 continue;
             };
+            if !ready {
+                ready = true;
+                forced = true;
+            }
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
             still_gone(&mut gone, &ids, cleared);
             cleared = false;
@@ -236,6 +249,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 looks.again();
                 vec![]
             };
+            let announce = forced || seen.is_none();
             forced = false;
             now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
             // Leave out the ones the user got rid of, so a closed panel stays cleared.
@@ -243,9 +257,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             now.sort_by_key(|n| std::cmp::Reverse(n.at));
             let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
             // What was there before we started is not news.
-            let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
+            let new = seen.as_ref().map_or(vec![], |s| {
+                now.iter().filter(|n| !s.contains(&n.id) || last.iter().any(|old| old.id == n.id && n.at >= old.at && (old.title != n.title || old.body != n.body))).map(|n| n.id).collect()
+            });
             seen = Some(ids);
-            if now != last {
+            if announce || now != last {
                 last = now.clone();
                 post(Event::All(now, new));
             }

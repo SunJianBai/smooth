@@ -243,9 +243,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
-            WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_DWMCOMPOSITIONCHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
-                PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
@@ -319,10 +319,21 @@ pub fn host() -> Result<isize> {
     }
 }
 
+/// At logon the attribute can be accepted before the shell has a desktop
+/// to sample. Renew the source rather than reusing the old brush.
+pub fn bind_host(show: isize, renew: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::*;
+    let set = |on: BOOL| unsafe { DwmSetWindowAttribute(hwnd(show), DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, size_of::<BOOL>() as u32) };
+    if renew {
+        let _ = set(BOOL(0));
+    }
+    set(BOOL(1)).is_ok()
+}
+
 /// A pair of windows for one screen: one covering it that shows things and lets every click through,
 /// and one invisible window sized tightly to its active region so fullscreen detectors (such as live
 /// wallpaper engines and Windows itself) do not mistake a focused panel for a fullscreen app.
-pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize, bool)> {
+pub fn pair(x: i32, y: i32, w: i32, h: i32, defer_host: bool) -> Result<(isize, isize, bool)> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -337,14 +348,23 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize, bool)> {
             let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
-            if h == show {
-                host = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4).is_ok();
+            if h == show && !defer_host {
+                host = bind_host(id(h), false);
             }
             // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
         Ok((id(show), id(input), host))
     }
+}
+pub fn restore_bounds(h: isize, bounds: (i32, i32, i32, i32)) -> bool {
+    let (x, y, w, height) = bounds;
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(hwnd(h), &mut r) }.is_ok() && (r.left, r.top, r.right - r.left, r.bottom - r.top) == bounds {
+        return false;
+    }
+    place(h, x, y, w, height);
+    true
 }
 /// Move and resize a window without activating or redrawing it.
 pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {

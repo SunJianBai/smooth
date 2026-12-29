@@ -40,7 +40,11 @@ impl Overlay {
             Bitmap::new(b.w, b.h, px)
         });
         let layer = self.gfx.layer()?;
-        layer.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(settled.as_ref().unwrap_or(b), p.area(), 0.0, 1.0))?;
+        let mut uploaded = false;
+        layer.paint(b.w as f32, b.h as f32, 1.0, |p| uploaded = p.wallpaper(settled.as_ref().unwrap_or(b)))?;
+        if !uploaded {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
         layer.stretch()?;
         let brush = layer.brush().cast()?;
         self.wall = Some(Wall { layer, from: b.clone(), coat });
@@ -61,26 +65,39 @@ impl Overlay {
         area(glass.map(|g| (g.shape(now).rect, g.target().rect)), self.scale, self.style.amount.bend, (self.m.w as f32, self.m.h as f32))
     }
     pub(super) fn uncovered(&self, now: Instant) -> bool {
-        self.behind_at.is_some() && self.desktop.as_ref().is_some_and(|d| !d.is_live() && self.glass(now).is_some_and(|g| !d.covers(g)))
+        self.behind_at.is_some() && self.desktop.as_ref().is_some_and(|d| self.glass(now).is_some_and(|g| !d.covers(g)))
     }
     pub(super) fn look_behind(&mut self, now: Instant) {
         let gone = self.suspended || (self.side == Side::Gone && self.hide_at.is_none());
         // Live surfaces already follow every DWM present. Only window membership
         // and geometry need CPU work. The occasional rescan covers missed events.
+        let need = self.glass(now);
+        let moving = now < self.moved + HOLD || self.surfaces().any(|s| s.glass.moving(now));
         if let Some(d) = self.desktop.as_mut().filter(|d| d.is_live()) {
             if gone {
                 d.rest();
                 self.behind_at = None;
             } else {
                 let screen = rect(self.m.x as f32, self.m.y as f32, self.m.w as f32, self.m.h as f32);
-                d.show(&wins::beneath(self.show, screen));
+                if let Some(need) = need {
+                    let bounds = d.limit(need, moving || !self.leaving.is_empty());
+                    d.show(&wins::beneath_region(self.show, screen, bounds));
+                } else {
+                    d.rest();
+                }
                 self.pictured = now;
-                self.behind_at = Some(now + if self.economy { Duration::from_millis(900) } else { Duration::from_millis(500) });
+                self.behind_at = Some(
+                    now + if moving {
+                        HOLD
+                    } else if self.economy {
+                        Duration::from_secs(4)
+                    } else {
+                        Duration::from_secs(2)
+                    },
+                );
             }
             return;
         }
-        let moving = now < self.moved + HOLD || self.surfaces().any(|s| s.glass.moving(now));
-        let need = self.glass(now);
         let growing = moving || !self.leaving.is_empty();
         let Some(desktop) = &mut self.desktop else { return };
         let frame = frames();

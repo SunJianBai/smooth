@@ -119,9 +119,10 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
-        let b = a.cut_right(22.0);
+        let b = rect(r.right() - 39.0, r.y, 39.0, r.h);
+        a.w = (b.x - a.x).max(0.0);
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+        ui.spot(b, &format!("{title}: {}", tr("more")), 17.0, m);
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
@@ -234,6 +235,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    if st.cfg.general.replace_taskbar {
+        let label = match smooth_core::i18n::language_code() {
+            "zh-cn" => "刷新管理员托盘图标（需要授权）",
+            "zh-tw" => "重新整理系統管理員的圖示（需要授權）",
+            _ => "Refresh elevated tray icons (requires approval)",
+        };
+        ui.icon_button(foot.cut_right(36.), g::SHIELD, label, Act::RefreshTray).tip = Some(label.into());
+    }
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -306,6 +315,17 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     } else {
         let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
+    }
+}
+
+pub(super) fn bt_label(connected: bool) -> &'static str {
+    if !connected {
+        return tr("Connect");
+    }
+    match smooth_core::i18n::language_code() {
+        "zh-cn" => "断开连接",
+        "zh-tw" => "中斷連線",
+        _ => "Disconnect",
     }
 }
 
@@ -422,7 +442,24 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Bluetooth => {
             for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
+                let row = a.cut_top(48.0).inset(0., 2.);
+                let mut r = row.inset(12., 0.);
+                let pending = st.bt_pending.is_some_and(|(addr, _)| addr == d.addr);
+                let label = if pending {
+                    tr("Refreshing…")
+                } else if d.addr == 0 {
+                    tr("Settings")
+                } else {
+                    bt_label(d.connected)
+                };
+                let action = if d.addr == 0 { Act::Url("ms-settings:bluetooth".into()) } else { Act::BtToggle(d.addr, !d.connected) };
+                let s = ui.spot(row, &d.name, 11., action);
+                s.alt = Act::Open(What::Menu(Menu::Bluetooth(d.addr)));
+                s.detail = label.into();
+                if pending || d.addr == 0 {
+                    let width = ui.p.measure(label, 12., 600) + 10.;
+                    ui.right(label, r.cut_right(width), 12., 600, c.accent);
+                }
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
                 if let Some(b) = level(st, d) {

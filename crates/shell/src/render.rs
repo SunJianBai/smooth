@@ -234,6 +234,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.net.scanning = name == "wifi-refreshing";
             What::Quick(Quick::Wifi)
         }
+        "clock" => What::Clock,
         "bluetooth" => What::Quick(Quick::Bluetooth),
         "mixer" | "mixer-empty" => {
             st.mixer = true;
@@ -263,7 +264,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
+                    "toast" => st.toast = st.notes.first().map(|n| Toast { source: None, note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
@@ -528,6 +529,56 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 }
 
 #[test]
+fn charge_and_motion_controls_render_in_all_materials() -> Result<()> {
+    use smooth_core::config::Glass;
+    use smooth_core::knob::Knob;
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let gfx = Gfx::new()?;
+    let mut st = demo(true, None, None);
+    let ctx = Ctx { flat: false, apps: 10, monitor: 1, w: 1920., h: 1080. };
+    for material in Glass::ALL {
+        st.cfg.look.glass = *material;
+        gfx.offscreen(640, 1800, 1., |p| {
+            let mut ui = Ui::new(p, &st, &st.pal, ctx);
+            views::body(&mut ui, &What::Settings(Page::Look));
+            assert!(ui.out.spots.iter().any(|s| s.label == tr("Fluid")));
+            assert_eq!(ui.out.spots.iter().any(|s| matches!(s.act, Act::Slide(Slide::Knob(Knob::Blur)))), *material == Glass::Liquid);
+        })?;
+    }
+    st.charges.clear();
+    for scale in [1., 1.25, 1.5, 2.] {
+        let size = (40. * scale) as u32;
+        let px = gfx.offscreen(size, size, scale, |p| {
+            let out = view(p, &st, ctx, &What::Island(Island::Charge), rect(0., 0., 40., 40.));
+            assert!(out.spots.iter().any(|s| matches!(s.act, Act::Toggle(What::Widget(Island::Charge))) && s.r.contains(20., 20.) && s.tip.is_some()));
+        })?;
+        assert!(px.as_chunks::<4>().0.iter().filter(|p| p[3] > 30).count() > 15);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads the local static wallpaper, without saving the image"]
+fn local_wallpaper_upload() -> Result<()> {
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    let gfx = Gfx::new()?;
+    let picture = os::wallpaper::current(0, 0);
+    let mut p = os::wallpaper::pixels(&picture, 853, 480);
+    p.blur(1);
+    Palette::liquid(true, rgb(0x0091ff), 0.41).haze.settle(&mut p.bgra);
+    let b = Bitmap::new(p.w, p.h, p.bgra);
+    let result = gfx.offscreen(b.w, b.h, 1., |p| assert!(p.wallpaper(&b)))?;
+    let range = result.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).fold((255u8, 0u8), |(min, max), v| (min.min(v), max.max(v)));
+    println!("uploaded {}x{} channel range {:?}", b.w, b.h, range);
+    assert!(range.1 > range.0);
+    Ok(())
+}
+
+#[test]
 fn player_and_sponsor_controls() -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     let _queue =
@@ -693,7 +744,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, addr: if connected { 1 } else { 2 } };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),

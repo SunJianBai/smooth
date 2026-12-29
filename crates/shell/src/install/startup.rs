@@ -75,12 +75,17 @@ pub fn autostart() -> Startup {
     if Schedule::connect().and_then(|s| s.existing()).ok().flatten().is_some_and(|t| unsafe { t.Enabled().is_ok_and(|b| b.as_bool()) }) {
         return Startup::Fast;
     }
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    if !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+    if normal_logon() {
         Startup::Normal
     } else {
         Startup::Off
     }
+}
+
+// Normal startup uses a plain Run entry without --logon. Avoid connecting
+// to Task Scheduler on the critical path to the first frame.
+pub(crate) fn normal_logon() -> bool {
+    util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() && !util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
 }
 
 pub fn set_autostart(mode: Startup) -> Done {

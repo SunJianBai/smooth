@@ -16,7 +16,7 @@ pub(crate) fn masks(c: &Compositor, turns: f32) -> Result<[CompositionEffectFact
 pub(crate) struct Ink {
     pub bright: LayerVisual,
     pub dark: LayerVisual,
-    _seen: Seen,
+    _seen: Option<Seen>,
 }
 
 impl Ink {

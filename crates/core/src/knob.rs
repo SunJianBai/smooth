@@ -8,18 +8,16 @@ pub enum Knob {
     Blur,
     Bend,
     Fringe,
-    Flex,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 4] = [Knob::Blur, Knob::Bend, Knob::Fringe, Knob::Flex];
+    pub const ALL: [Knob; 3] = [Knob::Blur, Knob::Bend, Knob::Fringe];
 
     fn of(self, l: &mut Look) -> &mut f32 {
         match self {
             Knob::Blur => &mut l.blur,
             Knob::Bend => &mut l.bend,
             Knob::Fringe => &mut l.fringe,
-            Knob::Flex => &mut l.flex,
         }
     }
     pub fn place(self, l: &Look) -> f32 {
@@ -27,7 +25,6 @@ impl Knob {
             Knob::Blur => l.blur,
             Knob::Bend => l.bend,
             Knob::Fringe => l.fringe,
-            Knob::Flex => l.flex,
         };
         v / MOST
     }
@@ -57,6 +54,6 @@ mod tests {
     #[test]
     fn wrong_values_are_repaired() {
         let l = Config::parse("[look]\nblur = nan\nbend = 9.0\nfringe = -1.0\nflex = inf\n").look;
-        assert_eq!((l.blur, l.bend, l.fringe, l.flex), (USUAL, MOST, 0.0, USUAL));
+        assert_eq!((l.blur, l.bend, l.fringe), (USUAL, MOST, 0.0));
     }
 }

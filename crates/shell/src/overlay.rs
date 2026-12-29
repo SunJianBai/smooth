@@ -197,8 +197,8 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
-        let (show, input, host) = win::pair(m.x, m.y, m.w, m.h)?;
+    pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor, defer_host: bool) -> Result<Overlay> {
+        let (show, input, host) = win::pair(m.x, m.y, m.w, m.h, defer_host)?;
         Self::inside(gfx, st, m, show, input, host).inspect_err(|_| {
             win::destroy(input);
             win::destroy(show);
@@ -290,14 +290,15 @@ impl Overlay {
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let liquid = !solid && st.cfg.look.glass == smooth_core::config::Glass::Liquid;
+        let fallback = if self.host_blur && st.look.transparency { Backdrop::Live } else { Backdrop::Solid };
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
-            Some(b) => Backdrop::Wallpaper(self.paper(b, liquid.then_some(st.pal.haze))?),
-            None => Backdrop::Live,
+            Some(b) => self.paper(b, liquid.then_some(st.pal.haze)).map_or(fallback, Backdrop::Wallpaper),
+            None => fallback,
         };
-        let divisor = st.cfg.look.glass_resolution.divisor();
+        let divisor = st.cfg.look.glass_resolution.divisor((self.m.w, self.m.h), st.battery.is_some_and(|b| !b.plugged), st.battery.is_some_and(|b| b.saver));
         let kept = self.desktop.take().filter(|d| liquid && d.lasts() && d.divisor() == divisor);
-        let backdrop = if liquid {
+        let backdrop = if liquid && matches!(backdrop, Backdrop::Wallpaper(_)) {
             let wall = if let Backdrop::Wallpaper(b) = &backdrop { Some(b) } else { None };
             let size = (self.m.w as f32, self.m.h as f32);
             let (plain, haze) = (st.pal.solid, st.pal.haze);
@@ -310,7 +311,8 @@ impl Overlay {
                     create().and_then(Desktop::live).or_else(|_| create())
                 }
             };
-            if let Ok(desktop) = desktop {
+            if let Ok(mut desktop) = desktop {
+                desktop.prepare(self.scale, st.cfg.look.blur);
                 let scene = desktop.scene();
                 self.desktop = Some(desktop);
                 Backdrop::Desktop(scene)
@@ -326,7 +328,8 @@ impl Overlay {
         }
         self.style.liquid = self.desktop.is_some().then_some(self.scale);
         let look = &st.cfg.look;
-        self.style.amount = Amount { blur: look.blur, bend: look.bend, fringe: look.fringe, flex: look.flex };
+        let fluid = look.style == smooth_core::config::MotionStyle::Fluid;
+        self.style.amount = Amount { blur: look.blur, bend: look.bend, fringe: look.fringe, flex: if fluid { 1.0 } else { 0.0 } };
         let turned = self.dark.replace(st.pal.dark).is_some_and(|was| was != st.pal.dark);
         let time = if turned { motion.content_in() * 2 } else { Duration::ZERO };
         self.style.fade = time;
@@ -879,6 +882,16 @@ impl Overlay {
         win::raise(self.show);
         win::raise(self.input);
     }
+    // Windows can relocate or shrink a popup during a transient mode switch
+    // even when the final monitor list and DPI are identical.
+    pub fn realign(&self) {
+        let m = &self.m;
+        win::restore_bounds(self.show, (m.x, m.y, m.w, m.h));
+        let (x, y, w, h) = self.input_bounds;
+        if win::restore_bounds(self.input, (m.x + x, m.y + y, w, h)) {
+            win::region(self.input, (x, y), &self.region);
+        }
+    }
     /// Leave the edge to what is full screen: neither the pointer nor clicks end up with us there.
     pub fn keep_off(&mut self, st: &State, on: bool) {
         if std::mem::replace(&mut self.kept_off, on) != on {
@@ -991,6 +1004,9 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
+        for (_, carrier) in &self.carriers {
+            soon(carrier.tick(now));
+        }
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }

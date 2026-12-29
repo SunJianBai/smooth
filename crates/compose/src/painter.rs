@@ -491,6 +491,13 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// Copy a pre-sized screen texture directly. Avoid optional cubic brush
+    /// support and preserve pixel alignment on older display drivers.
+    pub fn wallpaper(&self, bitmap: &Bitmap) -> bool {
+        let Some(image) = self.upload(bitmap) else { return false };
+        unsafe { self.dc.DrawBitmap(&image, Some(&r(self.area())), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None) }
+        true
+    }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
         if !self.sees(a) {

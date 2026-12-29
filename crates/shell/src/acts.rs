@@ -250,10 +250,11 @@ impl App {
                     self.to.notes(notify::Cmd::ActivateChrome(Box::new(clicked.clone())));
                     return;
                 }
+                let source = self.st.toast.as_ref().filter(|t| t.note.id == id).and_then(|t| t.source);
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(notify::Target::Url(l)), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                    Some(n) => self.show_sender(&n, source, at),
                     _ => {}
                 }
             }
@@ -321,6 +322,14 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
+            Act::BtToggle(addr, connect) => {
+                if self.st.bt_pending.is_none() && self.st.net.devices.iter().any(|d| d.addr == addr && addr != 0 && d.connected != connect) {
+                    self.st.bt_pending = Some((addr, connect));
+                    self.dirty |= topic::NET;
+                    self.later(Tick::BluetoothTimeout, 12000);
+                    let _ = self.to.net.send(net::Cmd::BtToggle(addr, connect));
+                }
+            }
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());
@@ -368,6 +377,16 @@ impl App {
                 self.dirty |= topic::POWER;
             }
 
+            Act::RefreshTray => {
+                if !self.run.hands_off && self.st.cfg.general.replace_taskbar {
+                    self.close(false);
+                    if let Ok(exe) = std::env::current_exe() {
+                        util::thread("refresh-tray", move || {
+                            util::run(&exe.to_string_lossy(), "--refresh-tray", true);
+                        });
+                    }
+                }
+            }
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
                 if !again {
@@ -494,15 +513,62 @@ impl App {
         }
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
-        // On whatever screen it is.
-        let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
-        let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
-            return self.launch(id.to_string(), false);
-        };
-        self.close(false);
-        self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+    fn show_sender(&mut self, note: &notify::Note, source: Option<MessageSource>, at: At) {
+        use crate::app::im::messenger;
+        let id = self.st.sender(note);
+        let path = self.st.app(&id).map_or(id.as_str(), |a| a.target.as_str());
+        let chat = messenger(&util::file_stem(path)).or_else(|| messenger(&note.app)).or_else(|| messenger(&id));
+        let matches_app = |exe: &str| !exe.is_empty() && (exe.eq_ignore_ascii_case(path) || chat.is_some_and(|name| messenger(&util::file_stem(exe)) == Some(name)));
+        // The cached task list can lag behind a minimize-to-tray. Validate the
+        // live window and never select another account when we know the PID.
+        let windows = self
+            .st
+            .wins
+            .iter()
+            .filter(|w| source.is_none_or(|s| s.pid == w.pid) && (self.st.owner.get(&w.hwnd) == Some(&id) || matches_app(&w.exe)) && wins::pid(util::hwnd(w.hwnd)) == w.pid && wins::visible(w.hwnd))
+            .map(|w| w.hwnd)
+            .collect::<Vec<_>>();
+        let preferred = source.filter(|s| s.uid.is_none()).map_or(self.st.active, |s| s.hwnd);
+        if let Some(w) = smooth_core::tasks::to_show(&windows, preferred) {
+            self.close(false);
+            self.poke(&id, Poke::Hop(STEP));
+            wins::activate(w);
+            return;
+        }
+        if chat.is_some() || source.is_some() {
+            // Resolve the live tray entry at click time: indices change on every
+            // re-registration. The callback runs in the already logged-in client.
+            let candidates = self.st.tray.iter().enumerate().filter_map(|(i, t)| {
+                let pid = tray::owner_pid(t);
+                if pid == 0 || source.is_some_and(|s| s.pid != pid) {
+                    return None;
+                }
+                let exe = util::process_path(pid)?;
+                if !matches_app(&exe) {
+                    return None;
+                }
+                Some((i, MessageSource { pid, hwnd: t.hwnd, uid: Some(t.uid) }))
+            });
+            let target = tray_sender(source, candidates);
+            self.close(false);
+            if let Some(i) = target {
+                let action = if matches!(chat, Some("QQ" | "TIM" | "微信" | "企业微信")) { tray::Click::Open } else { tray::Click::Left };
+                self.tray_icon(i, at, action);
+            } else {
+                self.say(
+                    &note.app,
+                    match smooth_core::i18n::language_code() {
+                        "zh-cn" => "未找到原来的窗口或托盘图标，请从应用中查看消息。",
+                        "zh-tw" => "找不到原本的視窗或系統匣圖示，請在應用程式中查看訊息。",
+                        _ => "The original window or tray icon is unavailable. Open the message in the app.",
+                    },
+                );
+            }
+            return;
+        }
+        if !id.is_empty() {
+            self.launch(id, false);
+        }
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
@@ -537,10 +603,19 @@ impl App {
             let (x, y) = point(at.x, at.y);
             let ((left, top), (right, bottom)) = (point(at.from.x, at.from.y), point(at.from.right(), at.from.bottom()));
             // Some programs open their menu with the left button too.
-            if c == tray::Click::Right || self.shown.panel.is_none() {
+            if c == tray::Click::Right || (c != tray::Click::Open && self.shown.panel.is_none()) {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
-            tray::click(&t, c, x, y, RECT { left, top, right, bottom });
+            if !tray::click(&t, c, x, y, RECT { left, top, right, bottom }) && wins::elevated(tray::owner_pid(&t)) {
+                self.say(
+                    tr("In the background"),
+                    match smooth_core::i18n::language_code() {
+                        "zh-cn" => "Windows 限制了此图标的操作，请在该应用中操作。",
+                        "zh-tw" => "Windows 限制了此圖示的操作，請在該應用程式中操作。",
+                        _ => "Windows blocked this tray action. Use the elevated app directly.",
+                    },
+                );
+            }
         }
     }
     pub fn copy(&self, t: &str) -> bool {
@@ -690,4 +765,42 @@ impl App {
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
     }
+}
+
+/// Never dispatch to an unrelated account just because it occupies the old slot.
+fn tray_sender(source: Option<MessageSource>, icons: impl Iterator<Item = (usize, MessageSource)>) -> Option<usize> {
+    let mut fallback = None;
+    let mut ambiguous = false;
+    for (i, icon) in icons {
+        if let Some(s) = source {
+            if s.pid != icon.pid {
+                continue;
+            }
+            if s.hwnd == icon.hwnd && s.uid.is_none_or(|uid| Some(uid) == icon.uid) {
+                return Some(i);
+            }
+        }
+        if fallback.is_some() {
+            ambiguous = true;
+        }
+        fallback = Some(i);
+    }
+    if ambiguous {
+        None
+    } else {
+        fallback
+    }
+}
+
+#[test]
+fn notifications_reuse_the_original_tray_process() {
+    let origin = MessageSource { pid: 42, hwnd: 123, uid: Some(1) };
+    let other = MessageSource { pid: 84, ..origin };
+    let new_host = MessageSource { hwnd: 777, ..origin };
+    assert_eq!(tray_sender(Some(origin), [(0, other), (4, origin)].into_iter()), Some(4));
+    assert_eq!(tray_sender(Some(origin), [(0, other), (6, new_host)].into_iter()), Some(6));
+    assert_eq!(tray_sender(Some(origin), [(0, other)].into_iter()), None);
+    assert_eq!(tray_sender(None, [(2, origin), (3, other)].into_iter()), None);
+    assert_eq!(tray_sender(None, [(2, origin)].into_iter()), Some(2));
+    assert_eq!(tray_sender(Some(origin), std::iter::empty()), None);
 }

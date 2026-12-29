@@ -80,7 +80,10 @@ impl Glass {
         }
     }
     pub(super) fn swell(&self, by: f32) -> Result<()> {
-        launch(&self.props, h!("k"), &mut self.thick.borrow_mut(), 1.0, THICK, THICK.kick(by), Instant::now())
+        if self.bent.borrow().is_none() {
+            return Ok(());
+        }
+        launch(&self.props, h!("k"), &mut self.thick.borrow_mut(), 1.0, THICK, THICK.kick(by * self.limber.get().min(1.0)), Instant::now())
     }
     pub(super) fn bend(&self, by: f32, on: Spring) -> Result<()> {
         let (now, mut flex) = (Instant::now(), self.flex.borrow_mut());

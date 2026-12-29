@@ -57,7 +57,8 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
-        What::Home | What::Clock => tr("Home").into(),
+        What::Home => tr("Home").into(),
+        What::Clock => tr("Clock").into(),
         What::Compact => tr("Compact status bar").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
@@ -96,7 +97,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home | What::Clock => SOUND | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Clock => AGENDA | CLOCK | EDIT | VIEW,
+        What::Home => SOUND | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -107,6 +109,7 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::Bluetooth(_)) => VIEW | NET,
         What::Menu(Menu::Keyboard) => VIEW | LANGUAGE,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
@@ -172,7 +175,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Compact => bar::compact_size(st, sh, ctx),
         What::Island(i) => bar::size(st, sh, ctx, *i),
-        What::Home | What::Clock => home::size(st, ctx),
+        What::Home => home::size(st, ctx),
+        What::Clock => home::clock_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -214,7 +218,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Compact => bar::compact(ui),
         What::Island(i) => bar::draw(ui, *i),
-        What::Home | What::Clock => home::draw(ui),
+        What::Home => home::draw(ui),
+        What::Clock => home::draw_clock(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -240,7 +245,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
-        What::Home | What::Clock => home::body(ui),
+        What::Home => home::body(ui),
+        What::Clock => home::clock_body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),

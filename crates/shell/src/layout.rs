@@ -225,6 +225,24 @@ mod tests {
         }
     }
     #[test]
+    fn charge_button_survives_search_unknown_level_and_disconnect() {
+        use smooth_core::charge::Charge;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1366., 768.);
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Charge];
+        let unknown = Charge::default();
+        let known = Charge { percent: Some(73), ..Default::default() };
+        for list in [vec![], vec![unknown.clone()], vec![known.clone(), unknown], vec![known.clone(), known], vec![]] {
+            let multiple = list.iter().filter(|d| d.percent.is_some()).count() > 1;
+            st.charges = list;
+            let row = islands(&st, &sh, &mut ctx, None);
+            let (kind, r) = *row.last().unwrap();
+            assert_eq!(kind, Island::Charge);
+            assert!(if multiple { r.w > bar::H } else { r.w == bar::H });
+            assert!(r.right() <= ctx.w && r.h == bar::H);
+        }
+    }
+    #[test]
     fn desktop_position_slider_moves_smoothly_to_the_corner() {
         use Island::*;
         let sh = shared();

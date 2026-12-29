@@ -58,6 +58,7 @@ impl Default for Amount {
 }
 
 pub struct GlassStyle {
+    scale: f32,
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
@@ -77,7 +78,7 @@ fn rounded(c: &Compositor, expr: impl Fn(&HSTRING) -> Result<ExpressionAnimation
     run("Bottom".into(), format!("{y} + Max(g.h - {inset}, {inset})"))?;
     for corner in ["TopLeft", "TopRight", "BottomLeft", "BottomRight"] {
         for axis in ["X", "Y"] {
-            run(format!("{corner}Radius{axis}"), format!("Max(Min(g.r, g.h / 2) - {inset}, 0)"))?;
+            run(format!("{corner}Radius{axis}"), format!("Max(Min(g.r, Min(g.w, g.h) / 2) - {inset}, 0)"))?;
         }
     }
     Ok(clip)
@@ -95,7 +96,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, liquid: None, amount: Amount::default(), fade: Duration::ZERO })
+        Ok(GlassStyle { scale, backdrop, shadow: nine, shadow_reach: reach, liquid: None, amount: Amount::default(), fade: Duration::ZERO })
     }
 }
 
@@ -180,6 +181,7 @@ impl Glass {
             props.InsertScalar(n, 0.0)?;
         }
         props.InsertScalar(h!("k"), 1.0)?;
+        props.InsertVector2(h!("goal"), Vector2::default())?;
         props.InsertScalar(h!("f"), 0.0)?;
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
             let x = c.CreateExpressionAnimationWithExpression(e)?;
@@ -208,7 +210,7 @@ impl Glass {
         let line = c.CreateRoundedRectangleGeometry()?;
         line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
         line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(1,1) * Max(0, Min(g.r, Min(g.w,g.h) / 2) - 0.5)"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
@@ -276,7 +278,7 @@ impl Glass {
         if self.shadow_tuning.get() != next {
             self.props.InsertScalar(h!("shadowX"), x)?;
             self.props.InsertScalar(h!("shadowY"), y)?;
-            self.shadow.SetOpacity(opacity.clamp(0.0, 1.0))?;
+            self.props.InsertScalar(h!("shadowOpacity"), opacity.clamp(0.0, 1.0))?;
             self.shadow_tuning.set(next);
         }
         Ok(())
@@ -286,7 +288,7 @@ impl Glass {
         let c = &self.gfx.compositor;
         self.clear()?;
         let old = self.bent.take();
-        self.unit.set(s.liquid.unwrap_or(0.0));
+        self.unit.set(if s.amount.flex > 0.0 { s.scale } else { 0.0 });
         self.limber.set(s.amount.flex);
         if !matches!(s.backdrop, Backdrop::Desktop(_)) {
             self.backdrop.SetIsVisible(true)?;
@@ -368,7 +370,10 @@ impl Glass {
         self.tint.SetBrush(&tint)?;
 
         let rim = match s.liquid {
-            Some(_) => self.light(p.rim, &LIGHT, 1.0)?,
+            Some(_) => {
+                let highlights = LIGHT.map(|(at, weight)| (at, 0.76 * weight + 0.24 * lens::fresnel(1. - (2. * at - 1.).abs())));
+                self.light(p.rim, &highlights, 1.0)?
+            }
             None => self.light(p.rim, &[(0.0, 1.0), (1.0, 0.3)], 0.0)?,
         };
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
@@ -378,8 +383,14 @@ impl Glass {
         if self.shadow_tuning.get().is_none() {
             self.set_shadow(0.0, (r * 0.18).round(), 1.0)?;
         }
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r} + g.shadowX, g.py - g.h * g.ay - {r} + g.shadowY, 0)")))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        // Transform the cached nine-grid so its corner is the current spring
+        // radius. Cancel the scale on the inner size, not the user's offset.
+        let corner = (22.0 * s.scale).round().max(1.);
+        let k = format!("Max(0.25, Min(g.r, Min(g.w,g.h) / 2) / {corner})");
+        self.shadow.StartAnimation(h!("Scale.XY"), &expr(&HSTRING::from(format!("Vector2(1,1) * {k}")))?)?;
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r} * {k} + g.shadowX, g.py - g.h * g.ay - {r} * {k} + g.shadowY, 0)")))?)?;
+        self.shadow.StartAnimation(h!("Opacity"), &expr(&HSTRING::from(format!("g.shadowOpacity * Min(1, 1.35 / {k})")))?)?;
+        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w,g.h) * (1 / {k}) + Vector2({0},{0})", r * 2.0)))?)
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
@@ -433,13 +444,15 @@ impl Glass {
             return self.glide_to(s, spring);
         };
         let grows = far.iter().sum::<f32>() > 0.0;
+        self.props.InsertVector2(h!("goal"), Vector2 { X: s.rect.w, Y: s.rect.h })?;
         for (i, a) in vals.iter_mut().enumerate() {
             if a.target() == target[i] && i != 4 {
                 continue;
             }
             let pace = if grows { SPREADING[i] } else { GATHERING[i] };
+            let pace = 1.0 + (pace - 1.0) * self.limber.get().min(1.0);
             let s = Spring::new(on.omega * pace, on.zeta);
-            let bulge = if i == 4 { s.kick((target[2].min(target[3]) * BULGE.0).min(BULGE.1 * unit)) } else { 0.0 };
+            let bulge = if i == 4 { s.kick((target[2].min(target[3]) * BULGE.0).min(BULGE.1 * unit) * self.limber.get()) } else { 0.0 };
             launch(&self.props, NAMES[i], a, target[i], s, bulge, now)?;
         }
         self.swell(POURED)?;
@@ -450,6 +463,9 @@ impl Glass {
     }
     fn glide_from(&self, now: Instant, s: Shape, spring: Option<Spring>) -> Result<()> {
         let target = self.numbers(s);
+        if (self.values.borrow()[2].target(), self.values.borrow()[3].target()) != (s.rect.w, s.rect.h) {
+            self.props.InsertVector2(h!("goal"), Vector2 { X: s.rect.w, Y: s.rect.h })?;
+        }
         for (i, a) in self.values.borrow_mut().iter_mut().enumerate() {
             if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
                 continue;

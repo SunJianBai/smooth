@@ -1134,12 +1134,10 @@ impl App {
                     smooth_platform::taskbar::cover();
                     self.after(Tick::Cover, 160);
                 }
-                if self.st.cfg.general.external_start {
+if self.st.cfg.general.external_start {
                     self.external_start(None);
-                } else if self.shown.panel.is_some() && !self.soft {
-                    self.close(true);
                 } else {
-                    self.open_start_key();
+                    self.start_key();
                 }
             }
             Key::Search => {

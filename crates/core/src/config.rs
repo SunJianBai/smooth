@@ -50,10 +50,18 @@ choice!(
     DiskShows { Free, Activity }
 );
 choice!(Glass { Live, Wallpaper, Solid, Liquid });
-choice!(GlassResolution { Balanced, Original, Fast, Economy });
+choice!(GlassResolution { Auto, Balanced, Original, Fast, Economy });
 impl GlassResolution {
-    pub fn divisor(self) -> u32 {
+    pub fn divisor(self, screen: (i32, i32), battery: bool, saver: bool) -> u32 {
         match self {
+            Self::Auto if saver => 6,
+            Self::Auto => {
+                // Bound the shared live texture to about a quarter megapixel
+                // on AC and half that on battery. Never downscale text.
+                let budget = if battery { 125_000 } else { 250_000 };
+                let pixels = i64::from(screen.0) * i64::from(screen.1);
+                (3u32..=6).find(|d| pixels <= budget * i64::from(d * d)).unwrap_or(6)
+            }
             Self::Original => 3,
             Self::Balanced => 4,
             Self::Fast => 5,
@@ -62,7 +70,7 @@ impl GlassResolution {
     }
 }
 choice!(Theme { Dark, Light, Auto });
-choice!(MotionStyle { Springy, Calm });
+choice!(MotionStyle { Springy, Calm, Fluid });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(DateStyle { Weekday, DayMonth, MonthDay });
 choice!(Reach { Listed, Others });
@@ -197,7 +205,6 @@ pub struct Look {
     pub blur: f32,
     pub bend: f32,
     pub fringe: f32,
-    pub flex: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -401,7 +408,6 @@ impl Default for Look {
             blur: 1.,
             bend: 1.,
             fringe: 1.,
-            flex: 1.,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -680,6 +686,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fluid_style_ignores_legacy_slider() {
+        for value in [0., 1., 2.] {
+            let c = Config::parse(&format!("[look]\nstyle = \"fluid\"\nflex = {value:.1}\n"));
+            assert_eq!(c.look.style, MotionStyle::Fluid);
+        }
+    }
+    #[test]
+    fn glass_quality_respects_manual_and_power_choices() {
+        use GlassResolution::*;
+        assert_eq!(Auto.divisor((1920, 1080), false, false), 3);
+        assert_eq!(Auto.divisor((2560, 1440), false, false), 4);
+        assert_eq!(Auto.divisor((2560, 1440), true, false), 6);
+        assert_eq!(Auto.divisor((1920, 1080), false, true), 6);
+        for (mode, d) in [(Original, 3), (Balanced, 4), (Fast, 5), (Economy, 6)] {
+            assert_eq!(mode.divisor((3840, 2160), true, true), d);
+        }
+        for tint in [0., 0.1, 0.3, 0.95] {
+            let c = Config::parse(&format!("[look]\nglass = \"liquid\"\ntint = {tint:.2}\n"));
+            assert_eq!(c.look.tint, tint);
+        }
+    }
     #[test]
     fn shadow_defaults_bounds_and_persistence() {
         assert_eq!(Config::parse("[bar]").bar.shadow, BarShadow::default());

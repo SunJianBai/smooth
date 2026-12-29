@@ -72,6 +72,7 @@ pub enum Menu {
     /// The languages to choose from.
     Keyboard,
     Language,
+    Bluetooth(u64),
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -231,6 +232,7 @@ pub enum Act {
     Wifi(bool),
     RefreshWifi,
     Bluetooth(bool),
+    BtToggle(u64, bool),
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -241,6 +243,7 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    RefreshTray,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -290,10 +293,19 @@ impl Timer {
     }
 }
 
+/// Original process and tray registration, never a position in the mutable tray list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageSource {
+    pub pid: u32,
+    pub hwnd: isize,
+    pub uid: Option<u32>,
+}
+
 /// Something the pill says for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub note: os::notify::Note,
+    pub source: Option<MessageSource>,
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
@@ -409,6 +421,7 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    pub bt_pending: Option<(u64, bool)>,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -507,6 +520,7 @@ impl State {
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
+            bt_pending: None,
             battery: None,
             screens: vec![],
             mode: None,

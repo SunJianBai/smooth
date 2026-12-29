@@ -72,6 +72,16 @@ impl Effect {
     pub fn sum(sources: Vec<IGraphicsEffectSource>) -> IGraphicsEffect {
         Effect::composite(D2D1_COMPOSITE_MODE_PLUS, sources)
     }
+    pub fn weight(source: IGraphicsEffectSource, weight: f32) -> IGraphicsEffect {
+        let mut m = vec![0.0; 20];
+        // D2D unpremultiplies before the matrix, then premultiplies
+        // again. Scaling RGB as well would darken each pass by 4x.
+        for i in [0, 5, 10] {
+            m[i] = 1.;
+        }
+        m[15] = weight;
+        Self::matrix(source, m, false)
+    }
     pub fn over(below: IGraphicsEffectSource, above: IGraphicsEffectSource) -> IGraphicsEffect {
         Effect::composite(D2D1_COMPOSITE_MODE_SOURCE_OVER, vec![below, above])
     }

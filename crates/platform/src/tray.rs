@@ -253,6 +253,14 @@ impl Restart {
     }
 }
 
+// Adapted from fursonek/smooth#1194.
+/// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
+/// icon here are asked again. Those that have one are left alone: they would take it away and add it again.
+fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
+    let known: Vec<u32> = icons.iter().map(|i| pid(i.hwnd)).chain([std::process::id()]).collect();
+    windows.into_iter().filter(|w| !known.contains(&pid(*w))).collect()
+}
+
 struct Host {
     icons: Vec<Icon>,
     post: Post<Event>,
@@ -418,19 +426,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return through;
                 }
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                let Some(r) = parse(bytes) else { return through };
+                let Some(mut r) = parse(bytes) else { return through };
                 let mut ok = through;
                 let mut events = vec![];
                 HOST.with_borrow_mut(|host| {
                     let Some(host) = host else { return };
-                    match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
-                        Some(changed) => {
-                            ok = LRESULT(1);
-                            if changed {
-                                events.push((host.post.clone(), Event::Icons(host.icons.clone())));
-                            }
+                    // A full refresh can arrive after Explorer alone saw the original add.
+                    // Do not promote arbitrary partial or rejected changes to visible icons.
+                    if through.0 != 0 && r.what == MODIFY && r.hwnd != 0 && (r.flags & (NIF_ICON.0 | NIF_MESSAGE.0)) == (NIF_ICON.0 | NIF_MESSAGE.0) {
+                        r.what = ADD;
+                    }
+                    if let Some(changed) = apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
+                        ok = LRESULT(1);
+                        if changed {
+                            events.push((host.post.clone(), Event::Icons(host.icons.clone())));
                         }
-                        None => ok = LRESULT(0),
                     }
                     if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
                         events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
@@ -445,9 +455,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bar = lend_tasks(h);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+                let mut back = false;
                 if first.is_some_and(|f| f != h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
+                    back = first == Some(h);
                 }
                 let mut ask = vec![];
                 let dead = HOST.with_borrow_mut(|host| {
@@ -455,6 +467,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
+                    if back {
+                        let more = without_icon(crate::wins::windows().into_iter().map(id), &host.icons, window_pid);
+                        ask.extend(more.into_iter().filter(|w| !ask.contains(w)).collect::<Vec<_>>());
+                    }
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
                 if let Some((p, i)) = dead {
@@ -532,6 +548,8 @@ pub fn stop() {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Click {
     Left,
+    /// Open a background chat client that expects a full tray double-click.
+    Open,
     /// The second click; the first was already sent.
     Double,
     Right,
@@ -541,10 +559,10 @@ pub enum Click {
 mod popup;
 
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
-pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
+pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) -> bool {
     unsafe {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
-            return;
+            return false;
         }
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
@@ -554,17 +572,22 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         }
         let _ = AllowSetForegroundWindow(pid);
         let modern = i.version >= 4;
-        let send = |msg: u32| {
+        let mut ok = true;
+        let mut send = |msg: u32| {
             let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
-            let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
+            ok &= SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l)).is_ok();
         };
         send(WM_MOUSEMOVE);
         match c {
-            Click::Left => {
+            Click::Left | Click::Open => {
                 send(WM_LBUTTONDOWN);
                 send(WM_LBUTTONUP);
                 if i.version >= 3 {
                     send(NIN_SELECT);
+                }
+                if c == Click::Open {
+                    send(WM_LBUTTONDBLCLK);
+                    send(WM_LBUTTONUP);
                 }
             }
             Click::Double => {
@@ -581,6 +604,28 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
             Click::Middle => {
                 send(WM_MBUTTONDOWN);
                 send(WM_MBUTTONUP);
+            }
+        }
+        ok
+    }
+}
+
+/// A user-initiated, one-shot UAC helper. No IPC, command arguments, arbitrary
+/// messages or persistent privilege. The normal tray host receives registrations.
+pub fn refresh_elevated() {
+    if !crate::wins::elevated(std::process::id()) {
+        return;
+    }
+    let mut processes = std::collections::HashMap::new();
+    unsafe {
+        let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        if msg == 0 {
+            return;
+        }
+        for h in crate::wins::windows() {
+            let pid = crate::wins::pid(h);
+            if pid != 0 && pid != std::process::id() && *processes.entry(pid).or_insert_with(|| crate::wins::elevated(pid) && crate::util::process_path(pid).is_some()) {
+                let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -666,6 +711,18 @@ mod tests {
         assert!(restart.tick(12, true, &list, owner).is_empty());
         assert_eq!(restart.tick(12, true, &list, owner), [42], "one message even for two icons");
         assert!(restart.tick(12, true, &list, owner).is_empty());
+    }
+    #[test]
+    fn ask_again_only_who_has_no_icon() {
+        // Two windows each of a program whose icon came and one whose icon did not, and one of our own.
+        let owner = |h| match h {
+            1 | 2 => 7,
+            3 | 4 => 8,
+            _ => std::process::id(),
+        };
+        let icon = Icon { hwnd: 2, ..Default::default() };
+        assert_eq!(without_icon(1..=5, &[icon], owner), [3, 4]);
+        assert_eq!(without_icon(1..=5, &[], owner), [1, 2, 3, 4]);
     }
     #[test]
     fn skip_normal_deletes_returned_icons_and_reused_windows() {

@@ -6,6 +6,20 @@
 
 Smooth U 由 [Walifun](https://github.com/Walifun) 在 [fursonek/smooth](https://github.com/fursonek/smooth) 的基础上独立维护。它保留原版的窗口切换、媒体控制、日历、便签和计时器，加入简体中文、可整理的开始菜单，以及隐藏任务栏后仍能看见的精简状态栏。
 
+## 0.6.3 更新
+
+点击时钟即可打开月历，选中日期查看当天日程。打开蓝牙面板，单击设备行即可连接或断开，右键可查看操作菜单。
+
+开启「在胶囊中显示」后，Smooth U 会尝试隐藏重复的 Windows 通知横幅，保留通知中心记录。QQ、微信、钉钉等应用只在托盘闪烁时也能触发提醒。点击 QQ 提醒会优先唤起已登录的客户端，避免重复打开登录窗口。
+
+[查看使用说明](docs/zh-CN.md#063-使用说明) · [下载 0.6.3](https://github.com/Walifun/Smooth-U/releases/tag/v0.6.3)
+
+## 0.6.2 更新
+
+在「设置 → 外观 → 动画 → 风格」选择 **灵动**，就能在所有背景模式下使用弹性形变。液态玻璃新增自动分辨率，边缘高光不透明度降低了 50%。
+
+本版修复了登录后实时背景发黑、唤醒或退出全屏后悬浮栏被压窄的问题。全屏时若 Windows 先打开了原生开始菜单，Smooth U 会尝试接管，关闭菜单后把焦点交还游戏。[查看完整更新](https://github.com/Walifun/Smooth-U/releases/tag/v0.6.2)
+
 ## 0.6.1 更新
 
 音乐胶囊保留封面、曲目信息和音频可视条。点击展开后可切歌、播放或暂停，并按播放器能力调整播放模式和应用音量。新增单应用静音、液态玻璃、日期格式、分应用平滑滚动和无线设备电量。详见[使用指南](docs/zh-CN.md#061-使用说明)。
@@ -90,3 +104,13 @@ cargo build --release --locked -p smooth-shell
 最初基于 Smooth 0.4.0 的 [bb7839b](https://github.com/fursonek/smooth/commit/bb7839b2af36fa1b388bcac12f394ab8915d536e)，现已同步 [Smooth 0.6.0](https://github.com/fursonek/smooth/tree/v0.6.0)，由 Walifun 独立维护。感谢原作者和所有贡献者。Smooth U 是非官方衍生项目，与原作者和 Microsoft 均无隶属关系。
 
 项目整体沿用 [GNU GPL v3.0](LICENSE)。`motion`、`shapes`、`compose` 保留各自的 MIT 或 Apache-2.0 许可。天气数据来自 [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）。Windows 是 Microsoft 的商标。截图使用程序内置演示数据。
+
+## 赞助作者
+
+如果 Smooth U 让你的桌面更顺手，欢迎请 Walifun 喝杯咖啡。感谢你支持这个项目的持续开发与维护。
+
+**[爱发电](https://ifdian.net/a/Walifun)**　·　**[Ko-fi](https://ko-fi.com/walifun)**
+
+### 赞助名单
+
+等待首位赞助者　·　[查看官网赞助名单](https://smoothu.walifun.com/#sponsors)

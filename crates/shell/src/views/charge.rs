@@ -34,8 +34,23 @@ pub fn charges<'a>(all: impl IntoIterator<Item = (&'a Charge, u8)>) -> String {
     all.into_iter().map(|(d, percent)| format!("{} {}", d.name, smooth_core::i18n::percent(percent))).collect::<Vec<_>>().join(", ")
 }
 
+pub(super) fn summary(devices: &[Charge]) -> String {
+    if devices.is_empty() {
+        tr("No wireless devices").into()
+    } else if devices.iter().all(|d| d.percent.is_none()) {
+        tr("Level not reported").into()
+    } else {
+        charges(devices.iter().filter_map(Charge::level))
+    }
+}
+
 pub(super) fn charge_rings(f: &mut Flow, st: &State) {
+    // Measure and paint the same full-sized button while the first scan is
+    // pending, after disconnects and when the driver reports no battery.
     if st.charges.iter().all(|d| d.percent.is_none()) {
+        let glyph = st.charges.first().map_or(g::DEVICE, |d| charge_glyph(d.kind));
+        let dim = f.c.dim;
+        f.add(f.h, |ui, r| ui.p.icon(glyph, r, 17.0, dim));
         return;
     }
     let edge = (f.h - GAUGE) / 2.0;

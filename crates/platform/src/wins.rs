@@ -114,7 +114,7 @@ fn on_taskbar(h: HWND) -> bool {
     }
 }
 
-fn windows() -> Vec<HWND> {
+pub(crate) fn windows() -> Vec<HWND> {
     unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
         unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
         true.into()
@@ -129,9 +129,13 @@ fn windows() -> Vec<HWND> {
 const DEEPEST: usize = 16;
 
 pub fn beneath(over: isize, screen: Rect) -> Vec<(isize, Rect)> {
+    beneath_region(over, screen, rect(0., 0., screen.w, screen.h))
+}
+
+pub fn beneath_region(over: isize, screen: Rect, area: Rect) -> Vec<(isize, Rect)> {
     let mut out = vec![];
     for h in windows().into_iter().skip_while(|h| id(*h) != over).skip(1) {
-        let Some((at, covers)) = seen(h, screen) else { continue };
+        let Some((at, covers)) = seen(h, screen, area) else { continue };
         out.push((id(h), at));
         if covers || out.len() == DEEPEST {
             break;
@@ -141,7 +145,7 @@ pub fn beneath(over: isize, screen: Rect) -> Vec<(isize, Rect)> {
     out
 }
 
-fn seen(h: HWND, screen: Rect) -> Option<(Rect, bool)> {
+fn seen(h: HWND, screen: Rect, area: Rect) -> Option<(Rect, bool)> {
     unsafe {
         if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
             return None;
@@ -150,12 +154,14 @@ fn seen(h: HWND, screen: Rect) -> Option<(Rect, bool)> {
         GetWindowThreadProcessId(h, Some(&mut pid));
         GetWindowRect(h, &mut r).ok()?;
         let at = rect((r.left - screen.x as i32) as f32, (r.top - screen.y as i32) as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
-        let here = at.w > 0.0 && at.h > 0.0 && at.x < screen.w && at.y < screen.h && at.right() > 0.0 && at.bottom() > 0.0;
-        let secret = GetWindowDisplayAffinity(h, &mut kept).is_ok() && kept != 0;
-        if !here || secret || pid == GetCurrentProcessId() || cloaked(h) || matches!(class(h).as_str(), "Progman" | "WorkerW") {
+        if at.w <= 0. || at.h <= 0. || at.x >= area.right() || at.y >= area.bottom() || at.right() <= area.x || at.bottom() <= area.y || pid == GetCurrentProcessId() {
             return None;
         }
-        let whole = at.x <= 0.0 && at.y <= 0.0 && at.right() >= screen.w && at.bottom() >= screen.h;
+        let secret = GetWindowDisplayAffinity(h, &mut kept).is_ok() && kept != 0;
+        if secret || cloaked(h) || matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SHELLDLL_DefView") {
+            return None;
+        }
+        let whole = at.x <= area.x && at.y <= area.y && at.right() >= area.right() && at.bottom() >= area.bottom();
         let layered = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32).contains(WS_EX_LAYERED);
         Some((at, whole && !layered && IsZoomed(h).as_bool()))
     }
@@ -292,6 +298,9 @@ pub fn pid(h: HWND) -> u32 {
     let mut p = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
+}
+pub fn visible(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)).as_bool() && !cloaked(hwnd(h)) }
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
@@ -586,6 +595,48 @@ pub fn shell_overlay(h: isize) -> bool {
     }
 }
 
+fn launcher_exe(path: &str) -> bool {
+    let name = file_stem(path);
+    // Windows 11 can give the keyboard to a cloaked SearchHost while
+    // StartMenuExperienceHost owns the visible panel.
+    ["StartMenuExperienceHost", "ShellExperienceHost", "SearchHost", "SearchApp", "SearchUI"].iter().any(|s| name.eq_ignore_ascii_case(s))
+}
+
+/// A foreground change can precede the launcher becoming visible. Never
+/// identify it by a localized title, or mistake Search / Task View for Start.
+pub fn start_host(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let w = hwnd(h);
+    let source = if class(w) == "ApplicationFrameWindow" { unsafe { FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None) }.unwrap_or(w) } else { w };
+    process_path(pid(source)).is_some_and(|path| launcher_exe(&path))
+}
+
+pub fn shell_transition(h: isize) -> bool {
+    h == 0 || matches!(class(hwnd(h)).as_str(), "ForegroundStaging" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+pub fn launcher_visible(h: isize) -> bool {
+    use windows::Win32::System::Com::*;
+    unsafe {
+        if h != foreground() {
+            return false;
+        }
+        // Never infer Start from Search visibility. SC_TASKLIST would open
+        // Start on top of an independent search if we got this wrong.
+        let Ok(visibility): Result<IAppVisibility> = CoCreateInstance(&AppVisibility, None, CLSCTX_ALL) else { return false };
+        visibility.IsLauncherVisible().is_ok_and(|v| v.as_bool())
+    }
+}
+
+/// SC_TASKLIST toggles. Call only once per confirmed opening, on Explorer's
+/// primary bar, never the Smooth tray proxy or a secondary taskbar.
+pub fn dismiss_launcher(h: isize) -> bool {
+    let Some(bar) = crate::taskbar::explorer_bars().into_iter().find(|w| class(*w) == "Shell_TrayWnd") else { return false };
+    start_host(h) && launcher_visible(h) && foreground() == h && unsafe { PostMessageW(Some(bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)).is_ok() }
+}
+
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
@@ -647,6 +698,84 @@ pub enum Change {
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    Banner(isize),
+}
+
+fn banner_identity(name: &str, exe: &str) -> bool {
+    matches!(name, "新通知" | "新通知訊息" | "New notification" | "New Notification" | "Neue Benachrichtigung" | "Nouvelle notification" | "新しい通知" | "Nueva notificación" | "Новое уведомление")
+        && file_stem(exe).eq_ignore_ascii_case("ShellExperienceHost")
+}
+fn is_banner(h: HWND) -> bool {
+    class(h) == "Windows.UI.Core.CoreWindow" && process_path(pid(h)).is_some_and(|exe| banner_identity(&title(id(h)), &exe))
+}
+
+/// Only hide the dedicated shell banner. Do not dismiss the underlying toast or
+/// touch the notification centre. Restore the collapsed window for future use.
+static HIDDEN_BANNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub fn restore_banner() {
+    let old = HIDDEN_BANNER.swap(0, Relaxed);
+    if old != 0 && is_banner(hwnd(old)) {
+        unsafe {
+            let _ = RemovePropW(hwnd(old), w!("SmoothU.HiddenToast"));
+            let _ = ShowWindowAsync(hwnd(old), SW_SHOWNOACTIVATE);
+        }
+    }
+}
+/// The watchdog only restores a banner marked by the process it watched.
+pub fn recover_banner(owner: u32) {
+    unsafe {
+        let mut prev = None;
+        while let Ok(h) = FindWindowExW(None, prev, w!("Windows.UI.Core.CoreWindow"), None) {
+            prev = Some(h);
+            if GetPropW(h, w!("SmoothU.HiddenToast")).0 as usize == owner as usize && owner != 0 && is_banner(h) {
+                let _ = RemovePropW(h, w!("SmoothU.HiddenToast"));
+                let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+}
+/// Covers a new shell process before the thread-specific hook has rebound.
+pub fn hide_active_banner() {
+    unsafe {
+        let mut prev = None;
+        while let Ok(h) = FindWindowExW(None, prev, w!("Windows.UI.Core.CoreWindow"), None) {
+            prev = Some(h);
+            if is_banner(h) {
+                banner(id(h), true);
+                break;
+            }
+        }
+    }
+}
+pub fn banner(h: isize, suppress: bool) -> bool {
+    let w = hwnd(h);
+    if !is_banner(w) {
+        return false;
+    }
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(w, &mut r).is_err() {
+            return false;
+        }
+        if r.bottom <= r.top || !suppress {
+            if HIDDEN_BANNER.load(Relaxed) == h {
+                restore_banner();
+            }
+            return false;
+        }
+        if IsWindowVisible(w).as_bool() && ShowWindowAsync(w, SW_HIDE).as_bool() {
+            let _ = SetPropW(w, w!("SmoothU.HiddenToast"), Some(HANDLE(std::process::id() as usize as _)));
+            HIDDEN_BANNER.store(h, Relaxed);
+            return true;
+        }
+    }
+    false
+}
+#[test]
+fn only_the_windows_banner_is_a_target() {
+    assert!(banner_identity("新通知", r"C:\Windows\ShellExperienceHost.exe"));
+    assert!(!banner_identity("新通知", "app.exe"));
+    assert!(!banner_identity("通知中心", "ShellExperienceHost.exe"));
 }
 
 /// Report `Change::Moved` as well.
@@ -655,6 +784,7 @@ pub static FOLLOW: AtomicBool = AtomicBool::new(false);
 const MOVES: Duration = Duration::from_millis(50);
 
 thread_local! {
+    static BANNER: Cell<(isize, HWINEVENTHOOK)> = Cell::new((0,HWINEVENTHOOK::default()));
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -685,6 +815,7 @@ pub fn watch(post: Post<Change>) {
             EVENT_OBJECT_SHOW => {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+                    "Windows.UI.Core.CoreWindow" if is_banner(h) => return tell(Change::Banner(id(h))),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
                     _ => return,
                 }
@@ -722,8 +853,48 @@ pub fn watch(post: Post<Change>) {
             }
         }
     }
+    unsafe extern "system" fn banner_change(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        if obj == OBJID_WINDOW.0 && child == 0 && id(h) == BANNER.get().0 {
+            tell(Change::Banner(id(h)));
+        }
+    }
+    // The Windows 11 toast surface stays visible at zero height between banners.
+    // Scope location events to its thread, never to every moving desktop window.
+    unsafe extern "system" fn bind_banner(_: HWND, _: u32, _: usize, _: u32) {
+        unsafe {
+            let (old, hook) = BANNER.get();
+            if old != 0 && IsWindow(Some(hwnd(old))).as_bool() && is_banner(hwnd(old)) {
+                if HIDDEN_BANNER.load(Relaxed) == old {
+                    tell(Change::Banner(old));
+                }
+                return;
+            }
+            if !hook.is_invalid() {
+                let _ = UnhookWinEvent(hook);
+            }
+            BANNER.set((0, HWINEVENTHOOK::default()));
+            let mut prev = None;
+            while let Ok(h) = FindWindowExW(None, prev, w!("Windows.UI.Core.CoreWindow"), None) {
+                prev = Some(h);
+                if !is_banner(h) {
+                    continue;
+                }
+                let tid = GetWindowThreadProcessId(h, None);
+                if tid == 0 {
+                    return;
+                }
+                let hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(banner_change), 0, tid, WINEVENT_OUTOFCONTEXT);
+                if !hook.is_invalid() {
+                    BANNER.set((id(h), hook));
+                }
+                break;
+            }
+        }
+    }
     crate::util::thread("windows", move || unsafe {
         POST.set(Some(post));
+        bind_banner(HWND::default(), 0, 0, 0);
+        SetTimer(None, 0, 5000, Some(bind_banner));
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -872,6 +1043,17 @@ mod tests {
         assert!(overlay_style(WS_EX_NOACTIVATE));
         assert!(!overlay_style(WS_EX_TOOLWINDOW));
         assert!(!overlay_style(WS_EX_TOPMOST));
+    }
+    #[test]
+    fn only_launcher_hosts_can_trigger_the_game_fallback() {
+        assert!(launcher_exe(r"C:\Windows\SystemApps\Start\StartMenuExperienceHost.EXE"));
+        assert!(launcher_exe("ShellExperienceHost.exe"));
+        for search in ["SearchHost.exe", "SearchApp.exe", "SearchUI.exe"] {
+            assert!(launcher_exe(search));
+        }
+        for other in ["explorer.exe", "GameBar.exe", "Game.exe", "FakeStartMenuExperienceHost.exe"] {
+            assert!(!launcher_exe(other));
+        }
     }
     #[test]
     fn shell_overlay_identifies_windows_start_and_excludes_desktop_and_apps() {

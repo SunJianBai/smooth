@@ -115,6 +115,14 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Bluetooth(addr) => {
+            let mut v = vec![];
+            if let Some(d) = st.net.devices.iter().find(|d| d.addr != 0 && d.addr == *addr) {
+                v.push(i(g::BLUETOOTH, super::quick::bt_label(d.connected), Act::BtToggle(*addr, !d.connected)));
+            }
+            v.push(i(g::SETTINGS, tr("Bluetooth and devices"), Act::Url("ms-settings:bluetooth".into())));
+            v
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

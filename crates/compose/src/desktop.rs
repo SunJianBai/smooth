@@ -18,6 +18,8 @@ use windows::UI::Composition::*;
 use windows_future::{AsyncStatus, IAsyncOperation};
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
+mod pool;
+
 pub(crate) const SHRINK: f32 = 3.0;
 pub(crate) const STEP: f32 = 24.0;
 const DETAIL: f32 = 0.5;
@@ -88,6 +90,7 @@ struct Picture {
 }
 
 struct Sight {
+    bare: bool,
     shrink: f32,
     nothing: ICompositionSurface,
     picture: Option<Picture>,
@@ -97,8 +100,17 @@ struct Sight {
 }
 
 impl Sight {
+    // Don't depend on the alpha of an empty DWM surface after the last
+    // thumbnail leaves. Detach it until a window returns.
+    fn wallpaper_only(&mut self, bare: bool) -> Result<()> {
+        if self.bare != bare {
+            self.bare = bare;
+            self.brushes.iter().try_for_each(|b| self.put(b))?;
+        }
+        Ok(())
+    }
     fn put(&self, brush: &CompositionSurfaceBrush) -> Result<()> {
-        let Some(p) = &self.picture else { return brush.SetSurface(&self.nothing) };
+        let Some(p) = self.picture.as_ref().filter(|_| !self.bare) else { return brush.SetSurface(&self.nothing) };
         brush.SetScale(Vector2 { X: p.scale, Y: p.scale })?;
         brush.SetTransformMatrix(Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: p.from.0 / self.shrink, M32: p.from.1 / self.shrink })?;
         brush.SetSurface(&p.surface)
@@ -127,6 +139,7 @@ impl Drop for Seen {
 
 #[derive(Clone)]
 pub struct Scene {
+    pool: Option<Rc<pool::Pool>>,
     shrink: f32,
     blur_cache: lens::BlurCache,
     sight: Rc<RefCell<Sight>>,
@@ -148,12 +161,13 @@ pub(crate) struct Inks {
 }
 
 pub struct Patch {
+    pub(crate) blurred: Option<CompositionEffectBrush>,
     pub(crate) shrink: f32,
     pub(crate) blur_cache: lens::BlurCache,
     pub clear: CompositionEffectBrush,
     pub origin: [String; 2],
     pub size: [String; 2],
-    pub(crate) seen: Seen,
+    pub(crate) seen: Option<Seen>,
 }
 
 const WINDOWS: &HSTRING = h!("windows");
@@ -217,6 +231,10 @@ impl Scene {
             crate::gfx::lay(b)?;
             b.StartAnimation(h!("Offset"), &shape(&HSTRING::from(format!("Vector2(-{}, -{})", origin[0], origin[1])))?)
         };
+        if let Some(pool) = &self.pool {
+            let (clear, blurred) = pool.sample(c, aim, look == &self.looks.clear)?;
+            return Ok(Patch { shrink, blur_cache: self.blur_cache.clone(), clear, blurred, origin, size: whole, seen: None });
+        }
         let clear = look.CreateBrush()?;
         let windows = c.CreateSurfaceBrush()?;
         aim(&windows)?;
@@ -231,7 +249,7 @@ impl Scene {
         sight.put(&windows)?;
         sight.brushes.push(windows.clone());
         let seen = Seen { sight: self.sight.clone(), brush: windows };
-        Ok(Patch { shrink, blur_cache: self.blur_cache.clone(), clear, origin, size: whole, seen })
+        Ok(Patch { shrink, blur_cache: self.blur_cache.clone(), clear, blurred: None, origin, size: whole, seen: Some(seen) })
     }
 }
 
@@ -244,6 +262,7 @@ struct Flat {
 }
 
 pub struct Desktop {
+    live_area: Option<Rect>,
     gfx: Rc<Gfx>,
     win: HWND,
     windows: ContainerVisual,
@@ -287,14 +306,16 @@ impl Desktop {
         let bare = ground.is_none().then_some(plain);
         let looks = look(c, bare, haze, shrink)?;
         Ok(Desktop {
+            live_area: None,
             gfx: gfx.clone(),
             win: HWND(win as _),
             windows,
             flat: Some(flat),
             scene: Scene {
+                pool: None,
                 shrink,
                 blur_cache: Default::default(),
-                sight: Rc::new(RefCell::new(Sight { shrink, nothing: gfx.nothing()?, picture: None, brushes: vec![], waits: true, veiled: vec![] })),
+                sight: Rc::new(RefCell::new(Sight { shrink, bare: false, nothing: gfx.nothing()?, picture: None, brushes: vec![], waits: true, veiled: vec![] })),
                 ground,
                 size: small,
                 looks,
@@ -315,6 +336,9 @@ impl Desktop {
     pub fn dress(&mut self, wall: Option<&CompositionBrush>, plain: Color, haze: Haze) -> Result<()> {
         let ground = floor(wall, self.scene.size)?;
         let worn = (ground.is_none().then_some(plain), haze);
+        if worn != self.worn || self.scene.ground.as_ref().map(|g| &g.surface) != ground.as_ref().map(|g| &g.surface) {
+            self.scene.pool = None;
+        }
         if worn != self.worn {
             let c = &self.gfx.compositor;
             self.scene.looks = look(c, worn.0, haze, self.scene.shrink)?;
@@ -323,8 +347,19 @@ impl Desktop {
         self.scene.ground = ground;
         Ok(())
     }
+    /// The legacy snapshot path keeps local filters. Live scenes share one
+    /// GPU graph per monitor, including when an island is replaced mid-flight.
+    pub fn prepare(&mut self, unit: f32, blur: f32) {
+        if self.is_live() && self.scene.pool.as_ref().is_none_or(|p| p.key != (unit, blur)) {
+            self.scene.pool = pool::Pool::new(&self.gfx.compositor, &self.scene, unit, blur).inspect_err(|e| eprintln!("shared blur unavailable {e:?}")).ok().map(Rc::new);
+        }
+    }
     pub fn rest(&mut self) {
         self.since = None;
+        self.live_area = None;
+        if self.is_live() {
+            let _ = self.scene.sight.borrow_mut().wallpaper_only(true);
+        }
         if self.views.is_empty() {
             return;
         }
@@ -349,7 +384,24 @@ impl Desktop {
         !self.views.is_empty() && self.scene.sight.borrow().picture.is_none() && self.flat.as_ref().is_some_and(|f| f.next.is_none())
     }
     pub fn covers(&self, need: Rect) -> bool {
+        if self.is_live() {
+            return self.live_area.is_some_and(|a| within(need, a));
+        }
         self.views.is_empty() || self.flat.as_ref().is_none_or(|f| !f.old && f.last.is_some_and(|l| within(need, l)))
+    }
+    /// A moving panel keeps its full swept area. Do not invalidate a chain
+    /// of compositor surfaces on each intermediate spring position.
+    pub fn limit(&mut self, need: Rect, moving: bool) -> Rect {
+        let r = next(self.live_area, need, moving);
+        if self.live_area != Some(r) {
+            if let Ok(size) = self.windows.Size() {
+                if let Ok(clip) = self.gfx.compositor.CreateInsetClipWithInsets(r.x, r.y, (size.X - r.right()).max(0.), (size.Y - r.bottom()).max(0.)) {
+                    let _ = self.windows.SetClip(&clip);
+                }
+            }
+            self.live_area = Some(r);
+        }
+        r
     }
     pub fn look(&mut self, again: bool, need: Rect, moving: bool) -> bool {
         let again = again && !self.views.is_empty();
@@ -402,6 +454,8 @@ impl Desktop {
         }
         if self.views.is_empty() {
             self.bare();
+        } else if self.is_live() {
+            let _ = self.scene.sight.borrow_mut().wallpaper_only(false);
         }
         if !old.is_empty() || self.views.iter().map(|v| v.source).ne(order) {
             let _ = self.stack();
@@ -410,7 +464,10 @@ impl Desktop {
     }
 
     fn bare(&mut self) {
-        let Some(f) = &mut self.flat else { return };
+        let Some(f) = &mut self.flat else {
+            let _ = self.scene.sight.borrow_mut().wallpaper_only(true);
+            return;
+        };
         (f.next, f.last) = (None, None);
         let mut sight = self.scene.sight.borrow_mut();
         if sight.waits || sight.picture.is_some() {
@@ -633,6 +690,200 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "manual compositor benchmark, includes GPU readback and queue latency"]
+    fn glass_cost() {
+        use crate::{Backdrop, Glass, GlassStyle, Shape};
+        use smooth_shapes::color::Palette;
+        let (_queue, gfx) = stage();
+        let pal = Palette::liquid(true, rgb(0x0091ff), 0.3);
+        let (_layer, blue) = wall(&gfx, 0x2050ee);
+        for div in [3, 4, 6] {
+            let mut d = Desktop::scaled(&gfx, 0, SIZE, Some(&blue), pal.solid, pal.haze, div).unwrap().live().unwrap();
+            d.prepare(1., 1.);
+            assert!(d.scene.pool.is_some());
+            let bg = sheet(&gfx, 0xff7733);
+            behind(&d, &bg);
+            let mut style = GlassStyle::new(&gfx, Backdrop::Desktop(d.scene()), 1.0, 0.5).unwrap();
+            style.liquid = Some(1.0);
+            let group = gfx.compositor.CreateContainerVisual().unwrap();
+            let mut build = vec![];
+            let mut draw = vec![];
+            for i in 0..16 {
+                group.Children().unwrap().RemoveAll().unwrap();
+                let start = Instant::now();
+                let panes: Vec<_> = (0..5)
+                    .map(|n| {
+                        let g = Glass::new(&gfx, SIZE).unwrap();
+                        let r = if n == 4 { rect(30., 8., 340., 216.) } else { rect(8. + n as f32 * 98., 234., 88., 48.) };
+                        g.move_to(Shape { rect: r, radius: 22. }, None).unwrap();
+                        g.style(&style, &pal).unwrap();
+                        g.show().unwrap();
+                        group.Children().unwrap().InsertAtTop(&g.root).unwrap();
+                        g
+                    })
+                    .collect();
+                let elapsed = start.elapsed();
+                let image = group.cast().unwrap();
+                let _ = photo(&gfx, &image);
+                let start = Instant::now();
+                bg.SetOffset(Vector3 { X: 120. + i as f32, Y: 0., Z: 0. }).unwrap();
+                let pixels = photo(&gfx, &image);
+                if i >= 3 {
+                    build.push(elapsed);
+                    draw.push(start.elapsed());
+                }
+                assert!(pixels[(100 * 400 + 200) * 4 + 3] > 240);
+                drop(panes);
+            }
+            build.sort();
+            draw.sort();
+            println!("div={div} five panes median build {:?} capture+read {:?}, p90 {:?} {:?}", build[6], draw[6], build[11], draw[11]);
+        }
+    }
+    #[test]
+    fn live_desktop_returns_to_the_wallpaper_after_a_window_leaves() {
+        use crate::{Backdrop, Glass, GlassStyle, Shape};
+        use smooth_shapes::color::Palette;
+        let (_queue, gfx) = stage();
+        let (_a, blue) = wall(&gfx, 0x0000ff);
+        let (_b, green) = wall(&gfx, 0x00ff00);
+        let pal = Palette::liquid(true, rgb(0x0091ff), 0.3);
+        for div in [3, 4, 5, 6] {
+            let mut d = Desktop::scaled(&gfx, 0, SIZE, Some(&blue), rgb(0), pal.haze, div).unwrap().live().unwrap();
+            let glass = Glass::new(&gfx, SIZE).unwrap();
+            glass.move_to(Shape { rect: rect(0., 0., 390., 285.), radius: 24. }, None).unwrap();
+            glass.show().unwrap();
+            let check = |index| {
+                let px = photo(&gfx, &glass.root.cast().unwrap());
+                for (x, y) in [(200, 150), (11, 120), (52, 52)] {
+                    let at = (y * 400 + x) * 4;
+                    let p = px[at..at + 4].try_into().unwrap();
+                    assert!(is(p, index), "div {div}, expected {index} at {x},{y} got {p:?}");
+                }
+            };
+            for (wall, index) in [(&blue, BLUE), (&green, GREEN)] {
+                d.dress(Some(wall), rgb(0), pal.haze).unwrap();
+                d.prepare(1.0, 1.0);
+                assert!(d.scene.pool.is_some());
+                let pool = d.scene.pool.as_ref().unwrap();
+                for surface in [&pool.clear, pool.soft.as_ref().unwrap()] {
+                    let v = sheet(&gfx, 0);
+                    v.SetBrush(&gfx.compositor.CreateSurfaceBrushWithSurface(surface).unwrap()).unwrap();
+                    let p = pixel(&gfx, &v.cast().unwrap(), 200, 150);
+                    assert!(p[index] >= 250 && p[3] >= 250, "blur must preserve constant colours: {p:?}");
+                }
+                let mut style = GlassStyle::new(&gfx, Backdrop::Desktop(d.scene()), 1., 0.5).unwrap();
+                style.liquid = Some(1.);
+                if div == 5 {
+                    style.amount.bend = 0.;
+                }
+                glass.style(&style, &pal).unwrap();
+                check(index);
+                behind(&d, &sheet(&gfx, 0xff0000));
+                check(RED);
+                d.show(&[]);
+                check(index);
+                d.scene.sight.borrow_mut().wallpaper_only(false).unwrap();
+                check(RED);
+                d.windows.Children().unwrap().RemoveAll().unwrap();
+                check(index);
+            }
+        }
+    }
+    #[test]
+    fn shared_blur_softens_edges_and_reuses_the_wallpaper() {
+        let (_queue, gfx) = stage();
+        let layer = gfx.layer().unwrap();
+        let bytes = (0..320 * 180).flat_map(|i| if i % 320 < 160 { [0u8, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
+        let bitmap = crate::Bitmap::new(320, 180, bytes);
+        layer.paint(320., 180., 1., |p| assert!(p.wallpaper(&bitmap))).unwrap();
+        let wall = layer.brush().cast().unwrap();
+        let mut d = Desktop::scaled(&gfx, 0, SIZE, Some(&wall), rgb(0), Haze::full(true), 4).unwrap().live().unwrap();
+        d.prepare(1., 1.);
+        let pool = d.scene.pool.clone().unwrap();
+        d.prepare(1., 1.);
+        assert!(Rc::ptr_eq(&pool, d.scene.pool.as_ref().unwrap()));
+        let capture = |source: &ICompositionSurface| {
+            let v = sheet(&gfx, 0);
+            v.SetSize(Vector2 { X: 320., Y: 180. }).unwrap();
+            v.SetBrush(&gfx.compositor.CreateSurfaceBrushWithSurface(source).unwrap()).unwrap();
+            photo(&gfx, &v.cast().unwrap())
+        };
+        let line = |px: &[u8], x: usize| px[4 * (90 * 400 + x) + BLUE];
+        let sharp = capture(&pool.clear);
+        let soft = capture(pool.soft.as_ref().unwrap());
+        assert_eq!((line(&sharp, 159), line(&sharp, 160)), (0, 255));
+        assert!(line(&soft, 159) > 0 && line(&soft, 160) < 255);
+        assert!(line(&soft, 30) < 2 && line(&soft, 300) > 250);
+        let bar = rect(320., 480., 640., 240.);
+        assert_eq!(d.limit(bar, false), bar);
+        assert!(d.covers(bar));
+        let more = rect(0., 0., 1280., 720.);
+        assert!(!d.covers(more));
+        assert_eq!(d.limit(more, true), more);
+        assert_eq!(d.limit(bar, true), more);
+        assert_eq!(d.limit(bar, false), bar);
+        d.rest();
+        assert!(!d.covers(bar));
+    }
+    #[test]
+    fn islands_return_to_full_width_after_an_interrupted_entry() {
+        use crate::{
+            play::{Away, Carrier},
+            Backdrop, Glass, GlassStyle, Shape,
+        };
+        use smooth_shapes::color::Palette;
+        let (_queue, gfx) = stage();
+        let glass = Glass::new(&gfx, SIZE).unwrap();
+        glass.style(&GlassStyle::new(&gfx, Backdrop::Solid, 1., 0.).unwrap(), &Palette::plain(true, rgb(0x0091ff), 0.3)).unwrap();
+        glass.move_to(Shape { rect: rect(60., 130., 280., 40.), radius: 20. }, None).unwrap();
+        glass.show().unwrap();
+        let carrier = Carrier::new(&gfx, &glass).unwrap();
+        let away = Away { x: 100., y: 76., scale: 0.3 };
+        let wait = Duration::from_millis(80);
+        let spring = Some(smooth_motion::Spring::new(20., 0.7));
+        carrier.stow().unwrap();
+        carrier.enter(away, spring, wait, wait).unwrap();
+        carrier.leave(away, spring, wait, wait).unwrap();
+        assert!(carrier.tick(Instant::now()).is_none());
+        carrier.enter(away, spring, wait, wait).unwrap();
+        let end = carrier.tick(Instant::now()).unwrap();
+        assert!(carrier.tick(end).is_none());
+        let v = carrier.visual.cast().unwrap();
+        // The first present commits the compositor's 1 ms correction.
+        let _ = photo(&gfx, &v);
+        let px = photo(&gfx, &v);
+        let alpha = |x: usize, y: usize| px[(400 * y + x) * 4 + 3];
+        for (x, y) in [(64, 150), (336, 150), (200, 132), (200, 168)] {
+            assert!(alpha(x, y) > 230, "missing pixel at {x},{y}");
+        }
+        assert!(alpha(50, 150) < 20 && alpha(200, 125) < 20);
+    }
+    #[test]
+    fn shadow_tracks_spring_corners() {
+        use crate::{Backdrop, Glass, GlassStyle, Shape};
+        use smooth_shapes::color::Palette;
+        let (_queue, gfx) = stage();
+        let pal = Palette::liquid(true, rgb(0x0091ff), 0.3);
+        let glass = Glass::new(&gfx, SIZE).unwrap();
+        let style = GlassStyle::new(&gfx, Backdrop::Solid, 1., 1.).unwrap();
+        glass.style(&style, &pal).unwrap();
+        glass.set_shadow(0., 0., 1.).unwrap();
+        glass.show().unwrap();
+        for radius in [22., 90., 45., 22.] {
+            glass.move_to(Shape { rect: rect(60., 50., 280., 200.), radius }, None).unwrap();
+            let img = photo(&gfx, &glass.root.cast().unwrap());
+            let alpha = |x: usize, y: usize| img[(400 * y + x) * 4 + 3];
+            assert!(alpha(200, 150) > 245);
+            assert!(alpha(200, 48) > 15);
+            if radius > 40. {
+                assert!(alpha(61, 51) < 50, "{radius} {}", alpha(61, 51));
+            }
+        }
+        glass.set_shadow(0., 0., 0.).unwrap();
+        assert_eq!(pixel(&gfx, &glass.root.cast().unwrap(), 200, 48)[3], 0);
+    }
+    #[test]
     fn waiting_has_an_end() {
         let since = Instant::now();
         assert!(!tired(since, since) && !tired(since, since + PATIENCE / 2) && tired(since, since + PATIENCE));
@@ -808,6 +1059,24 @@ pub(crate) mod tests {
                 d.show(&[(source.0 as isize, a.1)]);
                 let px = pixel(&gfx, &output.cast().unwrap(), 70, 50);
                 assert!(is(px, index), "DWM live {px:?}");
+            }
+        }
+        {
+            let (_layer, blue) = wall(&gfx, 0x0000ff);
+            let mut d = Desktop::scaled(&gfx, own.0 as isize, SIZE, Some(&blue), rgb(0), Haze::full(true), 4).unwrap().live().unwrap();
+            d.prepare(1., 1.);
+            let output = sheet(&gfx, 0);
+            output.SetSize(d.scene.size).unwrap();
+            let soft = d.scene.pool.as_ref().unwrap().soft.as_ref().unwrap();
+            output.SetBrush(&gfx.compositor.CreateSurfaceBrushWithSurface(soft).unwrap()).unwrap();
+            let bounds = rect(0., 0., 1100., 400.);
+            d.limit(bounds, false);
+            for (list, colors) in [(vec![], [BLUE, BLUE]), (vec![a, b], [RED, GREEN]), (vec![b], [BLUE, GREEN]), (vec![], [BLUE, BLUE]), (vec![a], [RED, BLUE])] {
+                d.show(&list);
+                for (x, color) in [50, 200].into_iter().zip(colors) {
+                    let px = pixel(&gfx, &output.cast().unwrap(), x, 40);
+                    assert!(is(px, color), "live pool {x}, expected {color}: {px:?}");
+                }
             }
         }
         for h in [own, red, green] {

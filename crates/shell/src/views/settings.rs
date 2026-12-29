@@ -232,8 +232,14 @@ impl List<'_, '_, '_> {
         let w = (widest + 52.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
-        self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
-        self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
+        self.ui.p.fill(r, 14.0, self.ui.c.track);
+        // Balance the selected language and its chevron as one unit.
+        let width = (self.ui.p.measure(label, 13.0, 600) + 22.0).min(r.w - 16.0);
+        let mut content = r.center(width, r.h);
+        self.ui.p.icon(g::DOWN, content.cut_right(14.0), 12.0, self.ui.c.dim);
+        content.cut_right(8.0);
+        self.ui.center(label, content, 13.0, 600, self.ui.c.text);
+        self.ui.spot(r, label, 14.0, Act::Open(What::Menu(menu))).detail = title.into();
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
@@ -370,7 +376,7 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             if liquid {
-                l.pick(tr("Glass resolution"),tr("Lower for smoother motion"), picks!(cfg.look.glass_resolution, look.glass_resolution; "33.3%" => GlassResolution::Original, "25%" => GlassResolution::Balanced, "20%" => GlassResolution::Fast, "16.7%" => GlassResolution::Economy));
+                l.pick(tr("Glass resolution"),tr("Lower for smoother motion"), picks!(cfg.look.glass_resolution, look.glass_resolution; tr("Auto") => GlassResolution::Auto, "33.3%" => GlassResolution::Original, "25%" => GlassResolution::Balanced, "20%" => GlassResolution::Fast, "16.7%" => GlassResolution::Economy));
                 l.knob(tr("Blur"), tr("How soft things look behind the text"), Knob::Blur);
                 l.knob(tr("Edge"), tr("How strongly the edge bends what is behind it"), Knob::Bend);
                 l.knob(tr("Colour fringe"), tr("The thin rainbow at the edge"), Knob::Fringe);
@@ -380,11 +386,8 @@ fn rows(l: &mut List, p: Page) {
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
-            l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
+            l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm, tr("Fluid") => MotionStyle::Fluid));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
-            if liquid {
-                l.knob(tr("Stretch"), tr("How far the glass stretches when it moves"), Knob::Flex);
-            }
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
@@ -530,7 +533,7 @@ fn rows(l: &mut List, p: Page) {
             if st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            l.button(tr("Windows settings"), tr("Notifications"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));

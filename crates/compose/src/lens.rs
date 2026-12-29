@@ -80,6 +80,12 @@ fn bend(depth: f32) -> f32 {
     BEND * u * u
 }
 
+// The local normal tilts towards the viewer as signed distance from the
+// rim grows. Schlick's approximation for an air / glass boundary (n ≈ 1.5).
+pub(crate) fn fresnel(cosine: f32) -> f32 {
+    0.04 + 0.96 * (1.0 - cosine.clamp(0.0, 1.0)).powi(5)
+}
+
 pub(crate) fn reach(unit: f32, amount: f32) -> f32 {
     BEND * SWELL * unit * amount
 }
@@ -87,13 +93,14 @@ pub(crate) fn reach(unit: f32, amount: f32) -> f32 {
 pub(crate) struct Refraction {
     pub visual: ContainerVisual,
     _thick: CompositionPropertySet,
-    _seen: Seen,
+    _seen: Option<Seen>,
 }
 
 // Effect factories are immutable and compositor-specific. Reuse shaders
 // between islands and newly opened menus, never the animated brushes.
 pub(crate) type BlurCache = std::rc::Rc<std::cell::RefCell<Vec<(usize, u32, CompositionEffectFactory)>>>;
 struct Ring<'a> {
+    flat_at: Option<f32>,
     shrink: f32,
     cache: BlurCache,
     c: &'a Compositor,
@@ -110,6 +117,8 @@ impl Ring<'_> {
         Ok(x)
     }
     fn clip(&self, from: f32) -> Result<CompositionGeometricClip> {
+        // Exact inner iso-contours of the rounded rectangle SDF. The
+        // compositor evaluates these clips as the spring changes the radius.
         let round = self.c.CreateRoundedRectangleGeometry()?;
         round.StartAnimation(h!("Offset"), &self.expr(format!("b.deep * {from}"))?)?;
         round.StartAnimation(h!("Size"), &self.expr(format!("(b.half - b.deep * {from}) * 2"))?)?;
@@ -126,7 +135,16 @@ impl Ring<'_> {
             ring.SetRelativeSizeAdjustment(WHOLE)?;
             seen.SetRelativeSizeAdjustment(WHOLE)?;
             seen.SetBrush(background)?;
-            let f = format!("(b.half - {middle} * b.deep) / (b.half - {} * b.deep)", middle - bends * bend(middle));
+            // Flatten the UV displacement continuously into the shared centre.
+            let displacement = if let Some(end) = self.flat_at {
+                let depth = (middle / end).min(1.);
+                let edge = 1. - depth;
+                let dispersion = (bends - self.amount.bend) * (0.5 + 0.5 * fresnel(depth));
+                BEND * edge * edge * (self.amount.bend + dispersion)
+            } else {
+                bends * bend(middle)
+            };
+            let f = format!("(b.half - {middle} * b.deep) / (b.half - {} * b.deep)", middle - displacement);
             seen.StartAnimation(h!("Scale.XY"), &self.expr(format!("Vector2({shrink}, {shrink}) * {f}"))?)?;
             seen.StartAnimation(h!("Offset.XY"), &self.expr(format!("b.half + b.from * {f}"))?)?;
             ring.Children()?.InsertAtTop(&seen)?;
@@ -145,11 +163,16 @@ impl Ring<'_> {
         let shrink = self.shrink;
         let size = self.expr(format!("Vector2(Ceil((g.w + {0}) / {shrink} / {STEP}) * {STEP}, Ceil((g.h + {0}) / {shrink} / {STEP}) * {STEP})", spare * 2.0))?;
         let radius = SOFTEN * unit * soft / shrink;
+        // One small refracted surface feeds all three colour taps. Fuse the
+        // split and the edge antialiasing into a cached effect per display.
+        let split = self.flat_at.is_some() && self.amount.fringe > 0.;
+        let channels = if split { 3 } else { stacks.len() };
         let mut cache = self.cache.borrow_mut();
-        let brush = if let Some((_, _, factory)) = cache.iter().find(|(n, r, _)| *n == stacks.len() && *r == radius.to_bits()) {
+        let brush = if let Some((_, _, factory)) = cache.iter().find(|(n, r, _)| *n == channels && *r == radius.to_bits()) {
             factory.CreateBrush()?
         } else {
             let joined = match stacks {
+                _ if split => Effect::sum(RAINBOW.iter().map(|h| Effect::only(source(h.name)?, h.share, 3).cast()).collect::<Result<_>>()?).cast()?,
                 [one] => source(one.0.name)?,
                 _ => Effect::sum(stacks.iter().map(|(h, _)| Effect::only(source(h.name)?, h.share, stacks.len()).cast()).collect::<Result<_>>()?).cast()?,
             };
@@ -158,7 +181,7 @@ impl Ring<'_> {
             if cache.len() >= 6 {
                 cache.remove(0);
             }
-            cache.push((stacks.len(), radius.to_bits(), factory));
+            cache.push((channels, radius.to_bits(), factory));
             brush
         };
         drop(cache);
@@ -171,6 +194,16 @@ impl Ring<'_> {
             let bent = c.CreateVisualSurface()?;
             bent.SetSourceVisual(&room)?;
             bent.StartAnimation(h!("SourceSize"), &size)?;
+            if split {
+                for h in &RAINBOW {
+                    let source = c.CreateSurfaceBrushWithSurface(&bent)?;
+                    source.SetStretch(CompositionStretch::Fill)?;
+                    let x = h.side * (self.amount.fringe * self.amount.bend * unit * 2. / shrink).min(spare / shrink);
+                    source.SetOffset(Vector2 { X: x, Y: x * 0.35 })?;
+                    brush.SetSourceParameter(h.name, &source)?;
+                }
+                continue;
+            }
             let source = c.CreateSurfaceBrushWithSurface(&bent)?;
             source.SetStretch(CompositionStretch::Fill)?;
             brush.SetSourceParameter(hue.name, &source)?;
@@ -187,7 +220,7 @@ impl Ring<'_> {
 impl Refraction {
     pub fn new(c: &Compositor, shape: &CompositionPropertySet, patch: Patch, unit: f32, amount: Amount) -> Result<Refraction> {
         let shrink = patch.shrink;
-        let r = Ring { shrink, cache: patch.blur_cache.clone(), c, shape, thick: c.CreatePropertySet()?, amount };
+        let mut r = Ring { flat_at: None, shrink, cache: patch.blur_cache.clone(), c, shape, thick: c.CreatePropertySet()?, amount };
         r.thick.InsertScalar(h!("t"), 1.0)?;
         r.thick.InsertScalar(h!("r"), 0.0)?;
         for name in [h!("half"), h!("deep"), h!("from")] {
@@ -195,6 +228,10 @@ impl Refraction {
         }
         let [x, y] = &patch.origin;
         let thick = format!("Min(Min({unit}, Min(g.w, g.h) * {}) * g.k, Min(g.w, g.h) * {})", SHARE / BAND, MOST / BAND);
+        // While a large panel changes size, sample only the live pooled blur.
+        // Bring the rim back continuously over the final 96 DIPs. Everything
+        // runs on the same compositor clock as the size spring.
+        let thick = if patch.blurred.is_some() { format!("{thick} * Max(0, 1 - Max(Abs(g.goal.X - g.w), Abs(g.goal.Y - g.h)) / {})", 96. * unit) } else { thick };
         let from = format!("Vector2({shrink} * {x} - g.px + g.w * (g.ax - 0.5), {shrink} * {y} - g.py + g.h * (g.ay - 0.5))");
         for (name, e) in [(h!("t"), thick.as_str()), (h!("r"), "Min(g.r, g.h / 2)"), (h!("half"), "Vector2(g.w / 2, g.h / 2)"), (h!("deep"), "Vector2(b.t, b.t)"), (h!("from"), &from)] {
             r.thick.StartAnimation(name, &r.expr(e)?)?;
@@ -219,14 +256,52 @@ impl Refraction {
             brush.SetStretch(CompositionStretch::Fill)?;
             brush.cast()
         };
-        let background = if shrink > SHRINK && cut.rings > 1 { shared().or_else(|_| patch.clear.cast())? } else { patch.clear.cast()? };
-        let clips = (1..=cut.rings).map(|i| r.clip(cut.edge(i))).collect::<Result<Vec<_>>>()?;
+        let background = if patch.blurred.is_none() && shrink > SHRINK && cut.rings > 1 { shared().or_else(|_| patch.clear.cast())? } else { patch.clear.cast()? };
+        let inner = if amount.bend == 0. {
+            0
+        } else if patch.blurred.is_some() {
+            // At most one contour per resolved edge pixel, even with blur off.
+            ((CRISP * unit / shrink).round() as usize).clamp(2, 4)
+        } else {
+            cut.crisp(amount.blur)
+        };
+        if patch.blurred.is_some() && inner > 0 {
+            r.flat_at = Some(cut.edge(inner));
+        }
+        let end = if patch.blurred.is_some() { inner } else { cut.rings };
+        let clips = (1..=end).map(|i| r.clip(cut.edge(i))).collect::<Result<Vec<_>>>()?;
         let visual = c.CreateContainerVisual()?;
         visual.StartAnimation(h!("Offset"), &r.expr("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)")?)?;
-        let inner = cut.crisp(amount.blur);
         for (hues, rings, soft) in [(hues(amount), 0..inner, SHARPEST), (&PLAIN, inner..cut.rings + 1, amount.blur)] {
             if rings.is_empty() {
                 continue;
+            }
+            if patch.blurred.is_some() && rings.start == 0 && inner > 0 {
+                let edge = r.stack(&cut, &clips, &background, &PLAIN[0], rings)?;
+                edge.StartAnimation(h!("Size"), &size)?;
+                let edge = r.soft(&[(&PLAIN[0], edge)], unit, SHARPEST)?;
+                edge.StartAnimation(h!("Opacity"), &r.expr("b.t > 0 ? 1 : 0")?)?;
+                visual.Children()?.InsertAtTop(&edge)?;
+                continue;
+            }
+            if rings.start == inner {
+                if let Some(blurred) = &patch.blurred {
+                    // Keep colour separation on the rim. Sample the same
+                    // softened desktop directly for all flat interiors.
+                    let center = c.CreateContainerVisual()?;
+                    if let Some(clip) = clips.last() {
+                        center.SetClip(clip)?;
+                    }
+                    center.StartAnimation(h!("Size"), &r.expr("2 * b.half")?)?;
+                    let pane = c.CreateSpriteVisual()?;
+                    pane.SetBrush(blurred)?;
+                    pane.StartAnimation(h!("Size"), &size)?;
+                    pane.SetScale(Vector3 { X: shrink, Y: shrink, Z: 1.0 })?;
+                    pane.StartAnimation(h!("Offset.XY"), &r.expr("b.half + b.from")?)?;
+                    center.Children()?.InsertAtTop(&pane)?;
+                    visual.Children()?.InsertAtTop(&center)?;
+                    continue;
+                }
             }
             let mut stacks = vec![];
             for hue in hues {

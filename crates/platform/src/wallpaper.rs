@@ -5,6 +5,19 @@ use windows::core::*;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER};
+
+fn cached() -> Option<String> {
+    let file = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
+    file.is_file().then(|| file.to_string_lossy().into_owned())
+}
+
+fn system_picture() -> Option<String> {
+    let mut path = vec![0u16; 32768];
+    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), Default::default()) }.ok()?;
+    let path = crate::util::text(&path);
+    (!path.is_empty()).then_some(path)
+}
 
 fn desktop() -> Result<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
@@ -34,21 +47,16 @@ pub fn current(x: i32, y: i32) -> Picture {
             if path.is_empty() {
                 path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
             }
-            if !path.is_empty() && std::path::Path::new(&path).is_file() {
-                return Ok(Picture::File(path));
-            }
-            // Live wallpapers leave a copy of a frame here, and so does Windows itself.
-            if let Some(a) = std::env::var_os("APPDATA") {
-                let p = std::path::Path::new(&a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
-                if !path.is_empty() && p.is_file() {
-                    return Ok(Picture::File(p.to_string_lossy().into_owned()));
-                }
+            // Explorer can return an empty monitor path while loading a theme.
+            // Don't reuse a previous picture when a solid colour was selected.
+            if let Some(file) = (!path.is_empty()).then_some(path).or_else(system_picture) {
+                return Ok(Picture::File(file));
             }
             let c = d.GetBackgroundColor()?.0;
             Ok(Picture::Colour(c as u8, (c >> 8) as u8, (c >> 16) as u8))
         }
     };
-    read().unwrap_or(Picture::Colour(20, 22, 30))
+    read().unwrap_or_else(|_| system_picture().or_else(cached).map_or(Picture::Colour(20, 22, 30), Picture::File))
 }
 
 /// The desktop at `w`×`h`, cropped the way Windows fills the screen.
@@ -56,10 +64,12 @@ pub fn pixels(p: &Picture, w: u32, h: u32) -> Pixels {
     let plain = |r: u8, g: u8, b: u8| Pixels { w, h, bgra: [b, g, r, 255].repeat((w * h) as usize) };
     match p {
         Picture::Colour(r, g, b) => plain(*r, *g, *b),
-        Picture::File(f) => match image::load(f, w.max(h) * 2) {
-            Ok(i) => crop(&i, w, h),
-            Err(_) => plain(20, 22, 30),
-        },
+        Picture::File(f) => {
+            let load = |path: &str| image::load(path, w.max(h) * 2).ok().filter(|i| i.w > 0 && i.h > 0 && i.bgra.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+            // A wallpaper can still exist but be locked or use a missing codec.
+            let picture = load(f).or_else(|| cached().filter(|p| p != f).and_then(|p| load(&p)));
+            picture.map_or_else(|| plain(47, 61, 78), |i| crop(&i, w, h))
+        }
     }
 }
 fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {

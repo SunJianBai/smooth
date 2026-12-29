@@ -12,7 +12,19 @@ fn no_focus_steal() {
 }
 
 // A separate process is essential: the fullscreen detector ignores our own
-// windows. Use only the fixture's own HWNDs. No system-wide key presses.
+// windows. The real launcher test is separately opt-in. No global keystrokes.
+struct RestoreFocus(isize, u32);
+
+impl Drop for RestoreFocus {
+    fn drop(&mut self) {
+        if self.1 != 0 && wins::pid(util::hwnd(self.0)) == self.1 {
+            wins::front(self.0);
+            std::thread::sleep(Duration::from_millis(60));
+            println!("previous foreground restored: {}", wins::foreground() == self.0);
+        }
+    }
+}
+
 #[test]
 #[ignore = "interactive Windows desktop, run alone with an empty SMOOTH_HOME"]
 fn borderless_start() -> Result<()> {
@@ -39,6 +51,8 @@ fn borderless_start() -> Result<()> {
         return Ok(());
     }
     assert!(std::env::var_os("SMOOTH_HOME").is_some() && !util::data_dir().exists());
+    let original = wins::foreground();
+    let restore = RestoreFocus(original, wins::pid(util::hwnd(original)));
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
     }
@@ -47,7 +61,29 @@ fn borderless_start() -> Result<()> {
     unsafe {
         windows::Win32::System::Ole::OleInitialize(None)?;
     }
-    let mut app = App::new(Run { logon: false, hands_off: true, screens: 1 })?;
+    let mut app = App::new(Run { logon: true, hands_off: true, screens: 1 })?;
+    assert_eq!(app.st.cfg.look.glass, Glass::Live);
+    assert!(app.waiting(Tick::LiveBackdrop) && !app.screens[0].host_blur);
+    app.settle();
+    app.cancel(Tick::LiveBackdrop);
+    app.restore_backdrop();
+    assert!(app.screens[0].host_blur && app.waiting(Tick::LiveBackdrop));
+    app.cancel(Tick::LiveBackdrop);
+    app.restore_backdrop();
+    assert!(!app.waiting(Tick::LiveBackdrop));
+    println!("logon fallback transitioned to a live DWM source and stopped retrying");
+    let screen = &app.screens[0];
+    let (show, input, m) = (screen.show, screen.input, screen.m.clone());
+    let (x, y, w, height) = screen.input_bounds;
+    win::place(show, m.x, m.y, m.w / 2, m.h);
+    win::place(input, m.x, m.y, 8, 8);
+    app.event(Ev::Resumed);
+    assert!(app.waiting(Tick::Display) && app.waiting(Tick::LiveBackdrop));
+    app.tick(Tick::Display);
+    assert_eq!(app.screens[0].show, show);
+    assert!(!win::restore_bounds(show, (m.x, m.y, m.w, m.h)));
+    assert!(!win::restore_bounds(input, (m.x + x, m.y + y, w, height)));
+    println!("restored display and hit region on unchanged monitor after simulated resume");
     app.st.cfg.general.replace_taskbar = false;
     // Drive the handler directly without installing global keyboard hooks.
     app.st.cfg.general.win_key = false;
@@ -105,7 +141,94 @@ fn borderless_start() -> Result<()> {
         assert!(!unsafe { IsIconic(util::hwnd(h)).as_bool() });
         println!("{mode}: returned to borderless fixture without minimizing");
     }
+    let native = (std::env::var("SMOOTH_NATIVE_START_TEST").as_deref() == Ok("1")).then(|| test_native_start(&mut app, h, input));
     wins::close(h);
     assert!(child.wait().unwrap().success());
+    drop(restore);
+    native.transpose()?;
+    Ok(())
+}
+
+fn test_native_start(app: &mut App, game: isize, input: isize) -> Result<()> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    // Deliberately bypass keyboard handling, as if the game took the hook.
+    // No new global hook is installed by the fixture.
+    app.run.hands_off = false;
+    app.st.cfg.general.win_key = true;
+    assert!(!app.game && wins::foreground() == game);
+    app.message(Msg::Windows(wins::Change::Foreground));
+    let bar = taskbar::explorer_bars()[0];
+    unsafe {
+        PostMessageW(Some(bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0))?;
+    }
+    let start = Instant::now();
+    let mut seen = false;
+    let mut last = game;
+    let mut took = None;
+    let mut observed_event = false;
+    while start.elapsed() < Duration::from_millis(1600) {
+        let mut m = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&m);
+            }
+        }
+        // Only feed the actual foreground notifications to the production
+        // handlers. Do not infer a foreground change by polling the HWND.
+        while let Some(e) = win::next() {
+            if matches!(e, Ev::Shell(4 | 0x8004, _) | Ev::Active(_, _)) {
+                app.event(e);
+            }
+        }
+        while let Ok(m) = app.rx.try_recv() {
+            if matches!(m, Msg::Windows(wins::Change::Foreground)) {
+                observed_event = true;
+                app.message(m);
+            }
+        }
+        let front = wins::foreground();
+        if front != last {
+            last = front;
+            let mut class = [0u16; 128];
+            let n = unsafe { GetClassNameW(util::hwnd(front), &mut class) };
+            let exe = util::process_path(wins::pid(util::hwnd(front))).map(|p| util::file_stem(&p));
+            println!("exe={exe:?} class={} visible={}", String::from_utf16_lossy(&class[..n as usize]), wins::launcher_visible(front));
+            println!("{:?} host={} ours={} game={} transitional={}", start.elapsed(), wins::start_host(front), front == input, front == game, wins::shell_transition(front));
+        }
+        if !seen && wins::start_host(front) && wins::launcher_visible(front) {
+            seen = true;
+            println!("{:?} native Start confirmed", start.elapsed());
+        }
+        let now = Instant::now();
+        for tick in [Tick::NativeStart, Tick::StartFocus] {
+            if app.timers.iter().any(|(t, at)| *t == tick && *at <= now) {
+                app.cancel(tick);
+                app.tick(tick);
+            }
+        }
+        app.settle();
+        if front == input && app.panel() == Some(&What::Start) {
+            if took.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(220) {
+                break;
+            }
+        } else {
+            took = None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let front = wins::foreground();
+    if wins::start_host(front) && wins::launcher_visible(front) {
+        let _ = wins::dismiss_launcher(front);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(observed_event && seen && took.is_some() && front == input, "native Start was not replaced");
+    assert_eq!(app.before, game);
+    app.key(keys::Key::Win);
+    app.run.hands_off = true;
+    app.settle();
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(wins::foreground(), game);
+    assert!(app.panel().is_none() && app.start_origin.is_none() && !app.screens[0].dismiss_outside);
+    println!("native Start replaced and keyboard returned to the fixture");
     Ok(())
 }

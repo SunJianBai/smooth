@@ -132,6 +132,13 @@ fn every_kind_of_glass_can_be_made() {
             let glass = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
             glass.over().unwrap();
             glass.style(&style, &p).unwrap();
+            glass.move_to(sized(SMALL), None).unwrap();
+            glass.move_to(sized(PANEL), motions().next().unwrap().panel()).unwrap();
+            assert!(!glass.flex.borrow().settled(Instant::now()));
+            let mut disabled = style;
+            disabled.amount.flex = 0.;
+            glass.style(&disabled, &p).unwrap();
+            assert_eq!(glass.unit.get(), 0.);
         }
     }
 }

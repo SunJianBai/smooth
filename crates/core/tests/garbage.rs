@@ -125,7 +125,9 @@ fn typed_text() {
     let text = toml_of(&config::Config::default());
     feed(&[&text], |t| {
         let c = config::Config::parse(t);
-        assert!(c.bar.order.contains(&config::Island::Apps) && (0.3..=0.95).contains(&c.look.tint));
+        // Liquid glass accepts transparent tint. The 0.3 floor is applied
+        // only by the non-liquid palette, never by the config parser.
+        assert!(c.bar.order.contains(&config::Island::Apps) && (0.0..=config::Look::THICKEST).contains(&c.look.tint));
     });
 }
 

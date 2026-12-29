@@ -300,7 +300,7 @@ impl Palette {
                 on_accent,
                 tint: (rgb(0x2c2c2e).alpha(strength), INK.alpha(deep)),
                 solid: INK,
-                rim: Color::WHITE.alpha(0.86),
+                rim: Color::WHITE.alpha(0.43),
                 good: rgb(0x30d158),
                 warn: rgb(0xff9230),
                 bad: rgb(0xff4245),
@@ -316,7 +316,7 @@ impl Palette {
                 on_accent,
                 tint: (Color::WHITE.alpha(strength), PAPER.alpha(deep)),
                 solid: PAPER,
-                rim: Color::WHITE.alpha(0.95),
+                rim: Color::WHITE.alpha(0.475),
                 good: rgb(0x008932),
                 warn: rgb(0xc55300),
                 bad: rgb(0xe9152d),
@@ -418,6 +418,14 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
+    }
+    #[test]
+    fn liquid_rim_is_half_strength_in_both_themes() {
+        for (dark, peak) in [(true, 0.43), (false, 0.475)] {
+            for tint in [0.0, 0.5, 0.95] {
+                assert_eq!(Palette::liquid(dark, rgb(0x0091ff), tint).rim.a, peak);
+            }
+        }
     }
     #[test]
     fn liquid_glass_knows_the_system_blue_of_each_mode() {

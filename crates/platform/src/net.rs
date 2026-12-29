@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Devices::Bluetooth::*;
-use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
+use windows::Win32::Devices::Bluetooth::{BluetoothFindFirstRadio, BluetoothFindRadioClose, BLUETOOTH_FIND_RADIO_PARAMS};
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::System::IO::DeviceIoControl;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -27,6 +28,8 @@ pub struct Bluetooth {
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    /// Bluetooth address of the remote device, used to connect and disconnect.
+    pub addr: u64,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -61,6 +64,8 @@ pub enum Cmd {
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
     Disconnect,
+    /// Connect or disconnect a paired Bluetooth device, given its address.
+    BtToggle(u64, bool),
 }
 
 fn radio(kind: RadioKind) -> Option<Radio> {
@@ -284,49 +289,87 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
 }
 
+/// A Bluetooth device id is `Bluetooth#Bluetooth<local>-<remote>`; take the remote address.
+fn bt_addr(id: &str) -> Option<u64> {
+    let tail = id.split_once('#').map_or(id, |(_, t)| t);
+    let tail = tail.strip_prefix("BluetoothLE").or_else(|| tail.strip_prefix("Bluetooth"))?;
+    let remote = tail.split_once('-').map_or(tail, |(_, r)| r);
+    let hex: String = remote.chars().filter(|&c| c != ':').collect();
+    (hex.len() == 12).then(|| u64::from_str_radix(&hex, 16).ok()).flatten()
+}
+
 fn paired() -> Vec<Bluetooth> {
-    const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
-    const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
-    let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
-        let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
-        Ok(all
-            .into_iter()
-            .filter_map(|d| {
-                let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
-            })
-            .collect())
-    };
-    let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
-    for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
-        match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
-            None => out.push(d),
-        }
-    }
-    // Battery levels hang on a driver-level device with a similar name.
-    if out.iter().any(|d| d.connected) {
-        let levels = || -> Result<Vec<(String, u8)>> {
-            let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
-            let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device)?.join()?;
-            Ok(all
-                .into_iter()
-                .filter_map(|d| {
-                    let v = d.Properties().ok()?.Lookup(BATTERY).ok()?.cast::<windows::Foundation::IReference<u8>>().ok()?.Value().ok()?;
-                    Some((d.Name().ok()?.to_string(), v))
-                })
-                .collect())
-        };
-        for (name, v) in levels().unwrap_or_default() {
-            if let Some(d) = out.iter_mut().find(|d| d.connected && name.starts_with(&d.name)) {
-                d.battery = Some(v.min(100));
+    let mut list: Vec<_> = crate::bluetooth::paired().into_iter().map(|d| Bluetooth { name: d.name, connected: d.connected, battery: d.battery, addr: bt_addr(&d.id).unwrap_or_default() }).collect();
+    list.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
+    list
+}
+
+// Bluetooth transport adapted from fursonek/smooth#1099.
+/// Ask the Bluetooth audio driver to connect or disconnect (`KSPROPERTY_ONESHOT_RECONNECT` / `_DISCONNECT`).
+fn bt_audio(addr: u64, disconnect: bool) {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::Media::KernelStreaming::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let Ok(enumerator): Result<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
+        let Ok(endpoints) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE(DEVICE_STATEMASK_ALL)) else { return };
+        let hex = format!("{addr:012X}");
+        let property = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: u32::from(disconnect), Flags: KSPROPERTY_TYPE_GET } } };
+        for i in 0..endpoints.GetCount().unwrap_or(0) {
+            let Ok(endpoint) = endpoints.Item(i) else { continue };
+            let Ok(topology) = endpoint.Activate::<IDeviceTopology>(CLSCTX_ALL, None) else { continue };
+            for c in 0..topology.GetConnectorCount().unwrap_or(0) {
+                let Ok(other) = topology.GetConnector(c).and_then(|k| k.GetConnectedTo()) else { continue };
+                let Ok(part) = other.cast::<IPart>() else { continue };
+                let Ok(filter) = part.GetTopologyObject() else { continue };
+                let Ok(id) = filter.GetDeviceId() else { continue };
+                let name = id.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(id.0.cast()));
+                let id = name;
+                if !id.to_uppercase().contains(&hex) {
+                    continue;
+                }
+                let Ok(device) = enumerator.GetDevice(&HSTRING::from(&id)) else { continue };
+                let Ok(ks) = device.Activate::<IKsControl>(CLSCTX_ALL, None) else { continue };
+                let mut bytes = 0u32;
+                let _ = ks.KsProperty(&property, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut bytes);
             }
         }
     }
-    out.retain(|d| !d.name.is_empty());
-    out.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
+}
+/// Opening a device triggers the link; Windows then brings up its profiles (audio, input, …).
+fn bt_connect(addr: u64) -> Vec<IInspectable> {
+    bt_audio(addr, false);
+    let mut out = vec![];
+    if let Ok(d) = BluetoothDevice::FromBluetoothAddressAsync(addr).and_then(|a| a.join()) {
+        let _ = d.GetRfcommServicesAsync().and_then(|a| a.join());
+        if let Ok(h) = d.cast() {
+            out.push(h);
+        }
+    }
+    if let Ok(d) = BluetoothLEDevice::FromBluetoothAddressAsync(addr).and_then(|a| a.join()) {
+        let _ = d.GetGattServicesAsync().and_then(|a| a.join());
+        if let Ok(h) = d.cast() {
+            out.push(h);
+        }
+    }
     out
+}
+/// `IOCTL_BTH_DISCONNECT_DEVICE` from bthioctl.h drops the link without unpairing.
+fn bt_disconnect(addr: u64) {
+    bt_audio(addr, true);
+    unsafe {
+        let mut radio = HANDLE::default();
+        let params = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+        if let Ok(find) = BluetoothFindFirstRadio(&params, &mut radio) {
+            if !find.is_invalid() {
+                let mut bytes = 0;
+                let _ = DeviceIoControl(radio, 0x41000c, Some(&addr as *const u64 as _), size_of::<u64>() as u32, None, 0, Some(&mut bytes), None);
+                let _ = CloseHandle(radio);
+                let _ = BluetoothFindRadioClose(find);
+            }
+        }
+    }
 }
 
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
@@ -351,6 +394,22 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         }
         let mut net = Net::default();
         let mut pending: Option<Scan> = None;
+        // Keep live WinRT handles in their owning apartment, serializing rapid clicks.
+        let (bt, requests) = channel::<(u64, bool)>();
+        let refresh = own.clone();
+        crate::util::thread("bluetooth", move || {
+            let mut held = std::collections::HashMap::new();
+            for (addr, connect) in requests {
+                held.remove(&addr);
+                if connect {
+                    held.insert(addr, bt_connect(addr));
+                } else {
+                    bt_disconnect(addr);
+                }
+                let _ = refresh.send(Cmd::Devices);
+                later(&refresh, 1500, Cmd::Devices);
+            }
+        });
         let mut last = None;
         let mut cmd = Cmd::Refresh;
         loop {
@@ -395,6 +454,10 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                         WlanDisconnect(w.handle, &w.interface, None);
                     }
                 },
+                Cmd::BtToggle(addr, connect) if addr != 0 && net.bluetooth == Some(true) && net.devices.iter().any(|d| d.addr == addr && d.connected != connect) => {
+                    let _ = bt.send((addr, connect));
+                    later(&own, 1000, Cmd::Devices);
+                }
                 _ => {}
             }
             status(&mut net);
@@ -435,6 +498,14 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bluetooth_address_comes_from_the_device_id() {
+        assert_eq!(bt_addr("Bluetooth#Bluetooth00:11:22:33:44:55-aa:bb:cc:dd:ee:ff"), Some(0xaabb_ccdd_eeff));
+        assert_eq!(bt_addr("BluetoothLE#BluetoothLE00:11:22:33:44:55-aa:bb:cc:dd:ee:ff"), Some(0xaabb_ccdd_eeff));
+        assert_eq!(bt_addr("nonsense"), None);
+        assert_eq!(bt_addr("Bluetooth#Bluetoothaa:bb:cc:dd:ee:ff:00"), None);
+    }
 
     #[test]
     fn read_again_only_when_our_adapter_finishes_scanning() {
