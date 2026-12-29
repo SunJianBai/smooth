@@ -103,7 +103,10 @@ impl App {
                     "zh-tw" => "收到新訊息",
                     _ => "New message",
                 };
-                self.toast_from(notify::Note { id: 0, app: app.into(), aumid: id, title: app.into(), body: text.into(), at: util::now(), face: None, link: None }, Some(source));
+                self.toast_from(
+                    notify::Note { id: 0, app: app.into(), aumid: id, title: app.into(), body: text.into(), at: util::now(), face: None, click: None, source: None, tray: None, asks: false },
+                    Some(source),
+                );
             }
         }
         if let Some(due) = self.im.pending.values().map(|(_, due, _)| *due).min() {
@@ -134,7 +137,7 @@ mod tests {
         signals.queue("QQ", "qq".into(), now + Duration::from_millis(400), MessageSource { uid: Some(5), ..source });
         assert_eq!(signals.pending["QQ"].2.uid, Some(5));
         assert_eq!(signals.pending["QQ"].1, now + Duration::from_millis(900));
-        signals.native(&notify::Note { id: 9, app: "QQ".into(), aumid: "qq".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None });
+        signals.native(&notify::Note { id: 9, app: "QQ".into(), aumid: "qq".into(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false });
         signals.queue("QQ", "qq".into(), now + Duration::from_secs(1), source);
         assert!(signals.pending.is_empty());
     }

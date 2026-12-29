@@ -1,10 +1,28 @@
 # Smooth U
 
-**Windows 11 x64 上的悬浮任务栏与开始菜单**　·　[下载最新版](https://github.com/Walifun/Smooth-U/releases/latest)　·　[中文使用指南](docs/zh-CN.md)　·　[English](docs/en.md)　·　[更新日志](CHANGELOG.md)
+**Windows 11 上的悬浮任务栏与开始菜单**　·　[下载最新版](https://github.com/Walifun/Smooth-U/releases/latest)　·　[中文使用指南](docs/zh-CN.md)　·　[English](docs/en.md)　·　[更新日志](CHANGELOG.md)
 
 ![Smooth U 的悬浮栏，包含系统监控、时钟、输入法、媒体胶囊和窗口按钮](docs/images/u-bar.png)
 
 Smooth U 由 [Walifun](https://github.com/Walifun) 在 [fursonek/smooth](https://github.com/fursonek/smooth) 的基础上独立维护。它保留原版的窗口切换、媒体控制、日历、便签和计时器，加入简体中文、可整理的开始菜单，以及隐藏任务栏后仍能看见的精简状态栏。
+
+## 0.7.0 更新
+
+### 重大更新！
+
+同步 [Smooth v0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0)，支持竖向任务栏、左右分区、虚拟桌面、歌词、显卡监控、设置搜索与导入导出。保留 Smooth U 的液态玻璃、简体中文、农历节日、网易云音乐控制及精简状态栏。可在「设置」左上角搜索功能。
+
+[下载 0.7.0](https://github.com/Walifun/Smooth-U/releases/tag/v0.7.0) · [查看使用说明](docs/zh-CN.md#070-使用说明) · [合并记录](CHANGELOG.md#070)
+
+## 0.6.4 更新
+
+修复部分电脑打开系统状态或蓝牙面板时闪退的问题。
+
+新版重做了“液态玻璃”提升了整体运行效率，且流畅度获得大幅提升，并支持[液态玻璃参数调整](docs/liquid-glass.md)，修复反复切换外观后的内存增长。
+
+通知显示时长可选「持续」，点击或关闭后再显示下一条。更新检查新增[签名备用源](docs/update-mirror.md)。
+
+[下载 0.6.4](https://github.com/Walifun/Smooth-U/releases/tag/v0.6.4) · [完整更新日志](CHANGELOG.md#064)
 
 ## 0.6.3 更新
 
@@ -16,7 +34,7 @@ Smooth U 由 [Walifun](https://github.com/Walifun) 在 [fursonek/smooth](https:/
 
 ## 0.6.2 更新
 
-在「设置 → 外观 → 动画 → 风格」选择 **灵动**，就能在所有背景模式下使用弹性形变。液态玻璃新增自动分辨率，边缘高光不透明度降低了 50%。
+在「设置 → 外观 → 动画 → 风格」选择 **灵动**，就能在所有背景模式下使用弹性形变。[液态玻璃](docs/liquid-glass.md)采用局部采集和 Direct3D 11 渲染，可调整八项光学参数。
 
 本版修复了登录后实时背景发黑、唤醒或退出全屏后悬浮栏被压窄的问题。全屏时若 Windows 先打开了原生开始菜单，Smooth U 会尝试接管，关闭菜单后把焦点交还游戏。[查看完整更新](https://github.com/Walifun/Smooth-U/releases/tag/v0.6.2)
 
@@ -113,4 +131,4 @@ cargo build --release --locked -p smooth-shell
 
 ### 赞助名单
 
-等待首位赞助者　·　[查看官网赞助名单](https://smoothu.walifun.com/#sponsors)
+CENT-壹佰　·　[查看官网赞助名单](https://smoothu.walifun.com/#sponsors)

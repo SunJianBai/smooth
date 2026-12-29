@@ -19,68 +19,9 @@ pub(super) fn stretch([w, h]: [f32; 2], to: (f32, f32), unit: f32) -> f32 {
     (FLEX.0 * unit / long).clamp(FLEX.1, FLEX.2) * (most / (FULL * unit)).clamp(-1.0, 1.0)
 }
 
-fn free(v: &ContainerVisual) -> Result<()> {
-    match v.Parent() {
-        Ok(parent) => parent.Children()?.Remove(v),
-        Err(_) => Ok(()),
-    }
-}
-
 impl Glass {
-    pub fn reach(&self, above: f32) {
-        self.tall.set(above);
-    }
-    pub(super) fn part(&self, scene: Option<&Scene>, dark: bool) -> Result<()> {
-        let (below, above) = (self.backdrop.Parent()?.Children()?, self.root.Children()?);
-        let inks = scene.and_then(|s| Some((s, s.inks()?)));
-        let old = self.inks.take();
-        if old.is_empty() && inks.is_none() {
-            return Ok(());
-        }
-        for pane in [&self.own, &self.other] {
-            free(&pane.content)?;
-            free(&pane.above)?;
-        }
-        for ink in &old {
-            free(&ink.bright.cast()?)?;
-            free(&ink.dark.cast()?)?;
-        }
-        let Some(inks) = inks else {
-            below.InsertAtTop(&self.own.content)?;
-            return above.InsertAtTop(&self.own.above);
-        };
-        let tall = self.tall.get();
-        let sheets = [(&below, 0.0, &self.own.content, &self.other.content), (&above, tall, &self.own.above, &self.other.above)];
-        for (kids, more, own, other) in sheets {
-            if tall == 0.0 && own == &self.own.above {
-                return kids.InsertAtTop(own);
-            }
-            let ink = Ink::new(&self.gfx.compositor, inks, more, if dark { [other, own] } else { [own, other] }, |e| self.expr(e))?;
-            let (own, other) = if dark { (&ink.dark, &ink.bright) } else { (&ink.bright, &ink.dark) };
-            kids.InsertAtTop(other)?;
-            kids.InsertAtTop(own)?;
-            self.inks.borrow_mut().push(ink);
-        }
-        Ok(())
-    }
-    pub(super) fn light(&self, col: Color, stops: &[(f32, f32)], slant: f32) -> Result<CompositionLinearGradientBrush> {
-        let c = &self.gfx.compositor;
-        let b = c.CreateLinearGradientBrush()?;
-        b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        b.SetEndPoint(Vector2 { X: slant, Y: 1.0 })?;
-        for (at, k) in stops {
-            b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(col.alpha(col.a * k)))?)?;
-        }
-        Ok(b)
-    }
-    pub(super) fn clear(&self) -> Result<()> {
-        match self.before.take() {
-            Some((old, _)) => self.backdrop.Parent()?.Children()?.Remove(&old.visual),
-            None => Ok(()),
-        }
-    }
     pub(super) fn swell(&self, by: f32) -> Result<()> {
-        if self.bent.borrow().is_none() {
+        if self.lens.borrow().is_none() {
             return Ok(());
         }
         launch(&self.props, h!("k"), &mut self.thick.borrow_mut(), 1.0, THICK, THICK.kick(by * self.limber.get().min(1.0)), Instant::now())

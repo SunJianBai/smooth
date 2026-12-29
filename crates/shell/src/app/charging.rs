@@ -20,7 +20,7 @@ impl App {
         }
     }
     pub(super) fn ask_charge(&mut self, bar: bool) {
-        let need = charge_need(self.shown.panel.as_ref().map(|p| &p.what), bar && self.st.cfg.bar.order.contains(&Island::Charge), self.st.cfg.alerts.low_charge);
+        let need = charge_need(self.shown.panel.as_ref().map(|p| &p.what), bar && self.st.cfg.bar.zone(Island::Charge).is_some(), self.st.cfg.alerts.low_charge);
         if std::mem::replace(&mut self.charging.need, need) != need {
             let _ = self.to.charge.send(charge::Cmd::Need(need));
         }

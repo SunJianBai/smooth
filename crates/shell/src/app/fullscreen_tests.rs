@@ -232,3 +232,198 @@ fn test_native_start(app: &mut App, game: isize, input: isize) -> Result<()> {
     println!("native Start replaced and keyboard returned to the fixture");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires an isolated SMOOTH_HOME and interactive Windows desktop"]
+fn glass_mode_cycles() -> Result<()> {
+    assert!(std::env::var_os("SMOOTH_HOME").is_some() && !util::data_dir().exists());
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+    }
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    unsafe {
+        windows::Win32::System::Ole::OleInitialize(None)?;
+    }
+    let mut app = App::new(Run { logon: true, hands_off: true, screens: 1 })?;
+
+    app.restore_backdrop();
+    app.restore_backdrop();
+    let mut live_samples = Vec::new();
+    for step in 0..=20 {
+        let mut captured = false;
+        let mode = if step % 2 == 0 { Glass::Live } else { Glass::Liquid };
+        app.set(|c| c.look.glass = mode);
+        app.shown.panel = Some(Panel { what: What::Settings(Page::Look), monitor: app.screens[0].m.id, from: rect(0., 0., 0., 0.) });
+        app.restyle();
+        let start = Instant::now();
+        while start.elapsed()
+            < Duration::from_millis(if mode == Glass::Live {
+                1200
+            } else if captured {
+                750
+            } else {
+                4000
+            })
+        {
+            unsafe {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            app.link.awake();
+            while let Ok(m) = app.rx.try_recv() {
+                if let Msg::GlassFrame(frames) = &m {
+                    captured |= frames.iter().any(|f| f.epoch == jobs::glass_epoch() && !f.p.bgra.is_empty());
+                }
+                app.message(m);
+            }
+            if app.waiting(Tick::ReleaseGlass) && start.elapsed() >= Duration::from_millis(900) {
+                app.cancel(Tick::ReleaseGlass);
+                app.tick(Tick::ReleaseGlass);
+            }
+            app.settle();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        if mode == Glass::Live {
+            assert!(jobs::capture_released());
+            assert!(app.walls.values().all(|w| w.w < app.screens[0].m.w as u32));
+        } else {
+            assert!(captured, "no fresh frame in cycle {step}");
+            assert!(!app.walls.is_empty());
+        }
+        unsafe extern "system" {
+            fn K32GetProcessMemoryInfo(h: isize, data: *mut usize, len: u32) -> i32;
+        }
+        // PROCESS_MEMORY_COUNTERS_EX2 on 64-bit Windows. The two initial DWORDs
+        // occupy one word, followed by eleven SIZE_T counters.
+        let mut data = [0usize; 12];
+        unsafe {
+            assert_ne!(K32GetProcessMemoryInfo(-1, data.as_mut_ptr(), size_of_val(&data) as u32), 0);
+        }
+        if mode == Glass::Live {
+            live_samples.push(data[10] / 1024);
+        }
+        println!("{mode:?} private={} ws={} private_ws={}", data[9] / 1024, data[2] / 1024, data[10] / 1024);
+    }
+    app.leave();
+    // Ignore startup and compare three samples at either end, allowing for heap noise.
+    let sum = |v: &[usize]| v.iter().sum::<usize>();
+    assert!(sum(&live_samples[8..]) <= sum(&live_samples[1..4]) + 3 * 8192, "{live_samples:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated shell with synthetic icons and a temporary profile"]
+fn interaction_regression() -> Result<()> {
+    assert!(std::env::var_os("SMOOTH_HOME").is_some() && !util::data_dir().exists());
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+    }
+    let _queue =
+        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+    unsafe {
+        windows::Win32::System::Ole::OleInitialize(None)?;
+    }
+    let mut app = App::new(Run { logon: true, hands_off: true, screens: 1 })?;
+
+    // A player without its own thumbnail must keep a resolved local cover across progress ticks.
+    let mut track = crate::state::tests::track("cloudmusic.exe", true);
+    app.track(Some(track.clone()));
+    let key = app.art.clone().expect("artwork lookup independent of lyrics");
+    let art = std::sync::Arc::new(os::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] });
+    app.message(Msg::Artwork((key.clone(), art.clone())));
+    track.position += 1.;
+    app.track(Some(track.clone()));
+    assert!(std::sync::Arc::ptr_eq(&app.st.cover.as_ref().unwrap().0, &art));
+    track.title.push('2');
+    app.track(Some(track));
+    app.message(Msg::Artwork((key, art)));
+    assert!(app.st.cover.is_none());
+    app.track(None);
+    let monitor = app.screens[0].m.id;
+    let panel = |what| Some(Panel { what, monitor, from: rect(0., 0., 0., 0.) });
+    use smooth_core::start::{Folder, Pin, StartPins};
+    app.st.cfg.bar.start_pins = Some(StartPins(vec![Pin::Folder(Folder { id: 1, name: "Folder".into(), apps: vec!["a".into(), "b".into()] })]));
+    app.st.cfg.bar.lock_apps = true;
+    app.st.cfg.bar.hide = Hide::Never;
+    app.shown.panel = panel(What::Start);
+    app.dirty = topic::ALL;
+    app.settle();
+    app.act(Act::EditFolder(1), app.keyboard());
+    for c in "常用工具".chars() {
+        app.typed(c);
+    }
+    app.submit(Field::FolderName);
+    assert_eq!(app.st.cfg.bar.start_pins.as_ref().unwrap().folder(1).unwrap().name, "常用工具");
+    let apps = app.screens[0].island(Island::Apps).unwrap();
+    app.shown.panel = panel(What::Quick(Quick::Main));
+    let icons = ["a", "b", "c"].map(|key| {
+        let mut i = tray::Icon::default();
+        i.pin_key = key.into();
+        i.image = Some(os::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+        i
+    });
+    app.tray(tray::Event::Icons(icons.into()));
+    app.dirty = topic::ALL;
+    app.settle();
+    let screen = &app.screens[0];
+    assert_eq!(screen.island(Island::Apps).unwrap().x, apps.x);
+    let slot = app.front().unwrap().1;
+    let spots: Vec<_> = screen
+        .surface(slot)
+        .unwrap()
+        .page
+        .order()
+        .into_iter()
+        .filter_map(|place| {
+            let (s, r) = screen.spot(slot, place)?;
+            matches!(s.act, Act::Tray(_)).then_some((place, r, s.drag.clone()))
+        })
+        .collect();
+    assert_eq!(spots.len(), 3);
+    let h = screen.input;
+    let x = screen.m.x + ((spots[2].1.cx() + 6.) * screen.scale).round() as i32;
+    let y = screen.m.y + (spots[2].1.cy() * screen.scale).round() as i32;
+    // Neither setting may lose the built-in tip when the application has no native popup.
+    for enabled in [false, true] {
+        app.set(|c| c.bar.tray_preview = enabled);
+        app.hover = Some((h, slot, Some(spots[0].0)));
+        app.pointer = Some((h, spots[0].1.cx(), spots[0].1.cy()));
+        app.show_tip();
+        assert!(matches!(app.shown.tip.as_ref().map(|p| &p.what), Some(What::Tip(t)) if !t.is_empty()));
+        assert!(app.tray_hover.is_none());
+        app.shown.tip = None;
+    }
+    app.grab = crate::input::Grab::Press {
+        win: h,
+        slot,
+        place: spots[0].0,
+        label: String::new(),
+        window: None,
+        shift: false,
+        pin: None,
+        button: win::Button::Left,
+        x: spots[0].1.cx(),
+        y: spots[0].1.cy(),
+        drag: spots[0].2.clone(),
+        take: None,
+    };
+    app.input(Ev::Move(h, x, y));
+    assert!(app.st.tray_drag.is_some());
+    app.show_tip();
+    assert!(app.shown.tip.is_none() && app.tray_hover.is_none());
+    app.input(Ev::Release(h, win::Button::Left, x, y));
+    assert_eq!(app.st.cfg.bar.tray_order, ["b", "c", "a"]);
+    assert!(!app.waiting(Tick::Tip));
+    app.open(What::Home, Some(monitor), None);
+    let day = smooth_core::date::Date::new(2026, 2, 17);
+    app.act(Act::Day(day), app.keyboard());
+    app.act(Act::Open(What::Calendar), app.keyboard());
+    assert_eq!(app.st.day, day);
+    app.act(Act::Open(What::Home), app.keyboard());
+    assert_eq!(app.st.day, day);
+    app.leave();
+    Ok(())
+}

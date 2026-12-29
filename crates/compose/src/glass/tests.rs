@@ -108,11 +108,11 @@ fn every_kind_of_glass_can_be_made() {
         picture.paint(64.0, 36.0, 1.0, |_| {}).unwrap();
         let wall: CompositionBrush = picture.brush().cast().unwrap();
         for wall in [Some(&wall), None] {
-            let desktop = crate::desktop::Desktop::new(&gfx, 0, (1920.0, 1080.0), wall, p.solid, p.haze).unwrap();
-            let mut style = GlassStyle::new(&gfx, Backdrop::Desktop(desktop.scene()), 1.5, 0.5).unwrap();
-            style.liquid = Some(1.5);
+            let mut style = GlassStyle::new(&gfx, wall.cloned().map_or(Backdrop::Solid, Backdrop::Wallpaper), 1.5, (0.5, 1.), (0., 1.)).unwrap();
+            style.liquid = Some(Liquid { refraction: 70., depth: 23., dispersion: 24., frost: 0., light_angle: -180., light_intensity: 0., splay: 40., border: 9. });
+            style.wall = Some(Bitmap::new(64, 36, vec![128; 64 * 36 * 4]));
             for all in [0.0, 1.0, 2.0] {
-                style.amount = Amount { blur: all, bend: all, fringe: all, flex: all };
+                style.flex = all;
                 let glass = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
                 glass.style(&style, &p).unwrap();
                 glass.press(true, Some(Spring::new(10.0, 0.6))).unwrap();
@@ -128,7 +128,7 @@ fn every_kind_of_glass_can_be_made() {
             assert!(after.turn().iter().all(|a| a.settled(Instant::now())));
         }
         for backdrop in [Backdrop::Live, Backdrop::Solid, Backdrop::Wallpaper(wall)] {
-            let style = GlassStyle::new(&gfx, backdrop, 1.5, 0.5).unwrap();
+            let style = GlassStyle::new(&gfx, backdrop, 1.5, (0.5, 1.), (0., 1.)).unwrap();
             let glass = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
             glass.over().unwrap();
             glass.style(&style, &p).unwrap();
@@ -136,9 +136,66 @@ fn every_kind_of_glass_can_be_made() {
             glass.move_to(sized(PANEL), motions().next().unwrap().panel()).unwrap();
             assert!(!glass.flex.borrow().settled(Instant::now()));
             let mut disabled = style;
-            disabled.amount.flex = 0.;
+            disabled.flex = 0.;
             glass.style(&disabled, &p).unwrap();
             assert_eq!(glass.unit.get(), 0.);
         }
     }
+}
+
+#[test]
+#[ignore = "Needs a hardware Direct3D 11 device and an interactive Windows session"]
+fn gpu_glass_live_patch() {
+    let (_q, gfx) = stage();
+    let wall = Bitmap::new(320, 180, vec![80; 320 * 180 * 4]);
+    let mut style = GlassStyle::new(&gfx, Backdrop::Solid, 1., (0.5, 1.), (0., 1.)).unwrap();
+    style.wall = Some(wall.clone());
+    let p = Palette::liquid(true, smooth_shapes::color::rgb(0x0091ff), 0.4);
+    let g = island(&gfx, SMALL);
+    g.show().unwrap();
+    for frost in [0., 12., 24.] {
+        style.liquid = Some(Liquid { refraction: 70., depth: 23., dispersion: 24., frost, light_angle: -180., light_intensity: 10., splay: 40., border: 9. });
+        g.style(&style, &p).unwrap();
+        assert!(LiquidGpu::patch(&wall, (0, 0, 8, 8), &[200; 256]));
+        assert!(!LiquidGpu::patch(&wall, (318, 178, 8, 8), &[200; 256]));
+        for size in [SMALL, PANEL, (4., 4.)] {
+            g.move_to(sized(size), None).unwrap();
+            g.tick(Instant::now()).unwrap();
+            assert!(!g.backdrop.IsVisible().unwrap());
+            assert!(g.lens.borrow().as_ref().unwrap().visual.IsVisible().unwrap());
+        }
+    }
+    let old = std::rc::Rc::downgrade(&LiquidGpu::shared().unwrap());
+    style.liquid = None;
+    style.wall = None;
+    g.style(&style, &p).unwrap();
+    LiquidGpu::release();
+    assert!(old.upgrade().is_none());
+    assert_eq!(std::rc::Rc::strong_count(&wall), 1);
+    assert!(LiquidGpu::patch(&wall, (0, 0, 8, 8), &[200; 256]));
+    LiquidGpu::close();
+}
+
+#[test]
+#[ignore = "Reads synthetic gradient pixels from an actual hardware D3D11 swap chain"]
+fn gpu_motion_pin() {
+    let (_q, gfx) = stage();
+    let mut lens = GpuLens::new(&gfx.compositor, LiquidGpu::shared().unwrap(), 4, 4).unwrap();
+    let wall = Bitmap::new(320, 240, (0..320 * 240).flat_map(|i| [(i % 320) as u8, (i / 320) as u8, 121, 255]).collect());
+    let mut params = Liquid { refraction: 50., depth: 26., dispersion: 38.6, frost: 11.4, light_angle: -174., light_intensity: 0., splay: 42., border: 100. };
+    let bounds = rect(10., 8., 300., 232.);
+    lens.probe = Some((150, 162, [0; 4]));
+    for frost in [0., 11.4] {
+        params.frost = frost;
+        let mut previous = None;
+        for i in (0..=30).chain((0..30).rev()) {
+            let t = i as f32 / 30.;
+            let shape = Shape { rect: rect(104. - 75. * t, 134. - 110. * t, 112. + 150. * t, 76. + 110. * t), radius: 30. };
+            lens.render(&wall, (320., 240.), shape, bounds, &params, 1., true).unwrap();
+            let pixel = lens.probe.unwrap().2;
+            assert!(pixel[0].abs_diff(160) <= 2 && pixel[1].abs_diff(170) <= 2 && pixel[3] == 255, "{pixel:?}");
+            assert_eq!(*previous.get_or_insert(pixel), pixel);
+        }
+    }
+    LiquidGpu::close();
 }

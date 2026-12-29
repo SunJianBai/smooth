@@ -8,7 +8,7 @@ use std::time::Duration;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Graphics::SizeInt32;
+
 use windows::Win32::Foundation::{E_FAIL, HMODULE, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::WinRT::Composition::*;
 use windows::Win32::System::WinRT::{IActivationFactory, RoGetActivationFactory};
 use windows::UI::Composition::*;
-use windows_future::IAsyncOperation;
+
 use windows_numerics::{Matrix3x2, Vector2};
 
 #[interface("22118adf-23f1-4801-bcfa-66cbf48cc51b")]
@@ -124,45 +124,6 @@ impl Gfx {
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
                 d.Trim();
             }
-        }
-    }
-    pub(crate) fn nothing(self: &Rc<Self>) -> Result<ICompositionSurface> {
-        let layer = self.layer()?;
-        layer.paint(1.0, 1.0, 1.0, |_| {})?;
-        layer.brush().Surface()
-    }
-    pub(crate) fn capture(&self, v: &ContainerVisual, size: SizeInt32) -> Result<IAsyncOperation<ICompositionSurface>> {
-        self.surfaces.CaptureAsync(v, size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied, 1.0)
-    }
-    #[cfg(test)]
-    pub(crate) fn read(&self, s: &ICompositionSurface, w: u32, h: u32) -> Result<Vec<u8>> {
-        unsafe {
-            let d3d = self.d3d.borrow();
-            let sample = DXGI_SAMPLE_DESC { Count: 1, Quality: 0 };
-            let mut about = D3D11_TEXTURE2D_DESC {
-                Width: w,
-                Height: h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: sample,
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                ..Default::default()
-            };
-            let (mut target, mut read) = (None, None);
-            d3d.CreateTexture2D(&about, None, Some(&mut target))?;
-            (about.Usage, about.BindFlags, about.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
-            d3d.CreateTexture2D(&about, None, Some(&mut read))?;
-            let (target, read) = (target.unwrap(), read.unwrap());
-            s.cast::<ICompositionDrawingSurfaceInterop2>()?.CopySurface(&target, 0, 0, None)?;
-            let context = d3d.GetImmediateContext()?;
-            context.CopyResource(&read, &target);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let rows = (0..h as usize).flat_map(|y| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4).to_vec());
-            let out = rows.collect();
-            context.Unmap(&read, 0);
-            Ok(out)
         }
     }
     pub(crate) fn cutter(&self, from: &HSTRING, what: &HSTRING) -> Result<&CompositionEffectFactory> {

@@ -39,7 +39,7 @@ fn menu_style(style: WINDOW_STYLE, class: &str, r: RECT, dpi: u32) -> bool {
     chromium || style.contains(WS_POPUP) && !style.contains(WS_CAPTION)
 }
 
-fn windows(pid: u32) -> Vec<isize> {
+pub(super) fn windows(pid: u32) -> Vec<isize> {
     unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
             let (pid, out) = &mut *(l.0 as *mut (u32, Vec<isize>));

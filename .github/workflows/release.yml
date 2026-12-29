@@ -11,7 +11,13 @@ env:
 jobs:
   # Everything that runs code of others, such as the build scripts of libraries, happens here and may only read.
   build:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     permissions:
       contents: read
     defaults:
@@ -28,17 +34,24 @@ jobs:
           awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --workspace --locked
+      - if: matrix.arch != 'arm64'
+        run: cargo test --workspace --locked
+      - if: matrix.arch == 'arm64'
+        run: cargo test --workspace --locked -- --skip ask::tests::talks_with_codex
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
         run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth U ${TAG#v}"
+      - name: Check the static runtime
+        run: "! grep -aqi vcruntime140 target/release/smooth.exe"
       - name: Package the standalone executable and the single-file ZIP
         shell: pwsh
-        run: ./scripts/package.ps1
-      - run: cp notes.md LICENSE out && cd out && sha256sum Smooth-U.exe Smooth-U-x64.zip LICENSE > SHA256SUMS.txt
+        run: ./scripts/package.ps1 -Architecture ${{ matrix.arch }}
+      - if: matrix.arch == 'x64'
+        run: cp notes.md LICENSE out
+      - run: cd out && sha256sum Smooth-U*.exe Smooth-U*.zip > "${{ matrix.arch }}.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: release
+          name: release-${{ matrix.arch }}
           path: out
           if-no-files-found: error
 
@@ -59,16 +72,22 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release-*
+          merge-multiple: true
           path: out
-      - run: sha256sum --check --strict SHA256SUMS.txt
+      - run: test -s x64.sha256 && cat *.sha256 > SHA256SUMS.txt && sha256sum LICENSE >> SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt
         working-directory: out
+      - name: Sign the mirror manifest
+        shell: pwsh
+        env:
+          SMOOTH_U_UPDATE_SIGNING_KEY: ${{ secrets.SMOOTH_U_UPDATE_SIGNING_KEY }}
+        run: ./scripts/mirror/sign.ps1 -Tag $env:TAG
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
           subject-path: |
-            out/Smooth-U.exe
-            out/Smooth-U-x64.zip
+            out/Smooth-U*.exe
+            out/Smooth-U*.zip
       - run: |
           if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$TAG" out/Smooth-U.exe out/Smooth-U-x64.zip out/LICENSE out/SHA256SUMS.txt --verify-tag --title "Smooth U ${TAG#v}" --notes-file out/notes.md
+          gh release create "$TAG" out/update.json out/Smooth-U*.exe out/Smooth-U*.zip out/LICENSE out/SHA256SUMS.txt --verify-tag --title "Smooth U ${TAG#v}" --notes-file out/notes.md

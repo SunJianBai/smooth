@@ -61,7 +61,11 @@ impl Watch {
         };
         let mut handle = HCMNOTIFICATION::default();
         let answer = unsafe { CM_Register_Notification(&filter, Some((&raw const *told).cast()), Some(call), &mut handle) };
-        (answer == CR_SUCCESS).then_some(Self { handle, _told: told })
+        if answer == CR_SUCCESS {
+            Some(Self { handle, _told: told })
+        } else {
+            None
+        }
     }
 }
 impl Drop for Watch {
@@ -70,10 +74,46 @@ impl Drop for Watch {
     }
 }
 
-struct Layout(PHIDP_PREPARSED_DATA);
+struct Layout(std::num::NonZeroIsize);
+impl Layout {
+    // Only take ownership on success. then_some would eagerly drop a
+    // temporary even on failure, calling hid.dll with an invalid pointer.
+    fn checked(ok: bool, p: PHIDP_PREPARSED_DATA) -> Option<Self> {
+        if !ok {
+            return None;
+        }
+        std::num::NonZeroIsize::new(p.0).map(Self)
+    }
+    fn raw(&self) -> PHIDP_PREPARSED_DATA {
+        PHIDP_PREPARSED_DATA(self.0.get())
+    }
+}
+#[test]
+fn invalid_hid_layouts_are_never_owned() {
+    assert!(Layout::checked(false, PHIDP_PREPARSED_DATA::default()).is_none());
+    assert!(Layout::checked(true, PHIDP_PREPARSED_DATA::default()).is_none());
+    assert!(Layout::checked(false, PHIDP_PREPARSED_DATA(1)).is_none());
+}
+
+#[test]
+#[ignore = "enumerates local HID descriptors without sending reports"]
+fn local_hid_descriptors() {
+    let mut seen = 0;
+    let mut skipped = 0;
+    for path in interfaces() {
+        if let Some(d) = Device::open(&path, Access::Look) {
+            seen += 1;
+            if d.shape().is_none() {
+                skipped += 1;
+            }
+        }
+    }
+    println!("opened={seen} skipped={skipped}");
+    assert!(seen > 0);
+}
 impl Drop for Layout {
     fn drop(&mut self) {
-        unsafe { HidD_FreePreparsedData(self.0) };
+        unsafe { HidD_FreePreparsedData(self.raw()) };
     }
 }
 
@@ -204,12 +244,13 @@ impl Device {
     }
     fn layout(&self) -> Option<Layout> {
         let mut p = PHIDP_PREPARSED_DATA::default();
-        unsafe { HidD_GetPreparsedData(*self.file, &mut p) }.then_some(Layout(p))
+        let ok = unsafe { HidD_GetPreparsedData(*self.file, &mut p) };
+        Layout::checked(ok, p)
     }
     pub fn shape(&self) -> Option<(Shape, Vec<Gauge>)> {
         let layout = self.layout()?;
         let mut c = HIDP_CAPS::default();
-        if unsafe { HidP_GetCaps(layout.0, &mut c) } != HIDP_STATUS_SUCCESS {
+        if unsafe { HidP_GetCaps(layout.raw(), &mut c) } != HIDP_STATUS_SUCCESS {
             return None;
         }
         let shape = Shape { page: c.UsagePage, usage: c.Usage, input: c.InputReportByteLength.into(), output: c.OutputReportByteLength.into(), feature: c.FeatureReportByteLength.into() };
@@ -223,7 +264,7 @@ impl Device {
         let (kind, code, len) = if g.feature { (HidP_Feature, IOCTL_HID_GET_FEATURE, shape.feature) } else { (HidP_Input, IOCTL_HID_GET_INPUT_REPORT, shape.input) };
         let read = |b: &[u8]| {
             let mut v = 0;
-            let ok = b.len() == len && b.first() == Some(&g.report) && unsafe { HidP_GetUsageValue(kind, g.page, None, g.usage, &mut v, layout.0, b) } == HIDP_STATUS_SUCCESS;
+            let ok = b.len() == len && b.first() == Some(&g.report) && unsafe { HidP_GetUsageValue(kind, g.page, None, g.usage, &mut v, layout.raw(), b) } == HIDP_STATUS_SUCCESS;
             ok.then(|| scaled(v, g.min, g.max)).flatten()
         };
         if listen {
@@ -238,7 +279,7 @@ impl Device {
 
 fn gauges(layout: &Layout, kind: HIDP_REPORT_TYPE, mut count: u16) -> Vec<Gauge> {
     let mut all = vec![HIDP_VALUE_CAPS::default(); count.into()];
-    if count == 0 || unsafe { HidP_GetValueCaps(kind, all.as_mut_ptr(), &mut count, layout.0) } != HIDP_STATUS_SUCCESS {
+    if count == 0 || unsafe { HidP_GetValueCaps(kind, all.as_mut_ptr(), &mut count, layout.raw()) } != HIDP_STATUS_SUCCESS {
         return vec![];
     }
     all.truncate(count.into());

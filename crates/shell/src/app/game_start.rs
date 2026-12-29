@@ -71,7 +71,7 @@ fn next(sent: bool, host: bool, visible: bool, safe: bool, tries: u8) -> Action 
 
 impl App {
     fn bridge_enabled(&self) -> bool {
-        !self.run.hands_off && self.st.cfg.general.win_key && self.visible && self.failed < GIVE_BACK
+        !self.run.hands_off && self.st.cfg.general.win_key && !self.st.cfg.search.windows_start && self.visible && self.failed < GIVE_BACK
     }
 
     pub(super) fn remember_game(&mut self, window: isize, monitor: isize) {

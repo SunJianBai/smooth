@@ -59,6 +59,7 @@ fn track(exe: &str, title: String, artist: String, playing: bool) -> Track {
         can_next: false,
         can_prev: false,
         can_seek: false,
+        source: None,
         sources: 1,
     }
 }
@@ -214,7 +215,7 @@ pub(super) fn scan(previous: &[Desktop]) -> Vec<Desktop> {
     }
     // Some clients render audio in another process of the same executable.
     if audio.iter().any(|a| a.active && !scan.found.iter().any(|d| d.track.app == a.exe)) {
-        for win in wins::Lister::default().list() {
+        for (win, _) in wins::Lister::default().list(false) {
             let Some(MusicOutput { exe, .. }) = audio.iter().find(|a| a.active && win.exe.eq_ignore_ascii_case(&a.exe)) else { continue };
             if scan.found.iter().any(|d| &d.track.app == exe) {
                 continue;

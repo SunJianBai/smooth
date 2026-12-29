@@ -16,7 +16,7 @@ pub struct Preview {
 
 impl Preview {
     pub fn selected(&self, order: &[Island]) -> Island {
-        self.selected.filter(|i| order.contains(i)).unwrap_or(Island::Status)
+        self.selected.filter(|i| order.contains(i)).or_else(|| order.iter().copied().find(|i| *i == Island::Status)).or_else(|| order.first().copied()).unwrap_or(Island::Status)
     }
 
     pub fn dragging(&self) -> bool {
@@ -131,5 +131,6 @@ mod tests {
     fn disabled_selection_falls_back_to_status() {
         let p = Preview { selected: Some(Cpu), ..Default::default() };
         assert_eq!(p.selected(&[Pill, Apps, Status]), Status);
+        assert_eq!(p.selected(&[Apps, Pill]), Apps);
     }
 }

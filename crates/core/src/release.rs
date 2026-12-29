@@ -6,7 +6,7 @@ use std::fmt;
 /// Where releases come from.
 pub const REPO: &str = "Walifun/Smooth-U";
 /// The file of a release that is the program.
-const FILE: &str = "Smooth-U.exe";
+const FILE: &str = if cfg!(target_arch = "aarch64") { "Smooth-U-arm64.exe" } else { "Smooth-U.exe" };
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
@@ -40,8 +40,9 @@ pub enum Note {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: Version,
+    pub mirrored: bool,
     pub notes: Vec<Note>,
-    /// Where the program can be fetched, and the same for somebody who has signed in.
+    /// Where the program can be fetched.
     pub url: String,
     pub api: String,
     pub size: u64,
@@ -60,6 +61,7 @@ pub fn read(json: &str) -> Option<Release> {
     let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
+        mirrored: false,
         version: Version::parse(&text(&v, "tag_name"))?,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
@@ -68,15 +70,14 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let ours = ours && r.url.rsplit('/').next() == Some(FILE);
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
 
 /// The Markdown of a release as plain lines.
-fn notes(md: &str) -> Vec<Note> {
+pub fn notes(md: &str) -> Vec<Note> {
     let mut v: Vec<Note> = vec![];
     // Whether the next line still belongs to the last one.
     let mut on = false;
@@ -158,14 +159,17 @@ mod tests {
             "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/Walifun/Smooth-U/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
-                "name": "Smooth-U.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "name": FILE, "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
                 "url": "https://api.github.com/repos/Walifun/Smooth-U/releases/assets/1",
-                "browser_download_url": "https://github.com/Walifun/Smooth-U/releases/download/v0.3.0/Smooth-U.exe",
+                "browser_download_url": format!("https://github.com/Walifun/Smooth-U/releases/download/v0.3.0/{FILE}"),
             }],
         });
         change(&mut v);
         read(&v.to_string())
     }
+
+    /// The program for the other kind of processor.
+    const OTHER: &str = if cfg!(target_arch = "aarch64") { "Smooth-U.exe" } else { "Smooth-U-arm64.exe" };
 
     #[test]
     fn versions() {
@@ -184,11 +188,20 @@ mod tests {
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
     }
+    #[test]
+    fn each_processor_gets_its_own_file() {
+        let r = answer(|v| {
+            let mut other = v["assets"][0].clone();
+            (other["name"], other["size"]) = (OTHER.into(), 1.into());
+            v["assets"].as_array_mut().unwrap().insert(0, other);
+        });
+        assert_eq!(r.unwrap().size, 3_000_000);
+    }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]
     fn not_a_release() {
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["name"] = "smooth-arm64.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["name"] = OTHER.into()), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
