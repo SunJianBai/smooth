@@ -368,9 +368,10 @@ pub fn external_start() {
         i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         i
     };
+    // Send the press before any UI work; waiting for a new thread delays every Start click.
+    unsafe { SendInput(&[win(false)], size_of::<INPUT>() as i32) };
     std::thread::spawn(move || unsafe {
-        SendInput(&[win(false)], size_of::<INPUT>() as i32);
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(30));
         SendInput(&[win(true)], size_of::<INPUT>() as i32);
     });
 }

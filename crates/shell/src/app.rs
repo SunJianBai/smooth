@@ -74,6 +74,8 @@ pub enum Tick {
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
+    /// Wait for the external Start menu to appear before showing Smooth's bar.
+    StartReveal,
     /// Is the window on the pointer still wanted there?
     Haul,
     /// Icons of what is being started hop again.
@@ -247,6 +249,8 @@ pub struct App {
     start_hold: Option<Instant>,
     /// The screen whose bar the external start menu is holding up.
     hold_monitor: Option<isize>,
+    /// When Win was pressed, while waiting for the external menu window to appear before showing the bar.
+    start_wait: Option<Instant>,
     charging: Charging,
     pub trying: Option<smooth_core::config::Feel>,
     pub game: bool,
@@ -374,6 +378,7 @@ impl App {
             revealed: vec![],
             start_hold: None,
             hold_monitor: None,
+            start_wait: None,
             charging: Charging::default(),
             trying: None,
             game: false,
@@ -717,6 +722,19 @@ impl App {
                         self.revealed.push(id);
                     }
                     self.look_around();
+                }
+            }
+            Tick::StartReveal => {
+                if !self.st.cfg.general.external_start {
+                    self.start_wait = None;
+                } else if let Some(menu) = wins::external_start_menu_monitor() {
+                    self.start_wait = None;
+                    self.reveal_for_start(Some(menu));
+                } else if self.start_wait.is_some_and(|at| at.elapsed() >= Duration::from_millis(120)) {
+                    self.start_wait = None;
+                    self.reveal_for_start(None);
+                } else {
+                    self.after(Tick::StartReveal, 12);
                 }
             }
             Tick::Hop => self.hop(),
@@ -1497,6 +1515,8 @@ impl App {
     pub fn start_over(&mut self) {
         self.game_start = Default::default();
         self.cancel(Tick::NativeStart);
+        self.cancel(Tick::StartReveal);
+        self.start_wait = None;
         self.release_start();
         self.revealed.clear();
         self.start_hold = None;
@@ -1948,13 +1968,24 @@ impl App {
     /// Hand the Start request to an external start menu (Start11) instead of opening our panel.
     /// The synthetic Win key keeps our marker so Smooth's hook ignores it.
     pub fn external_start(&mut self, monitor: Option<isize>) {
-        self.reveal_for_start(monitor);
+        // Put the Win tap on the wire before touching Smooth's own surfaces; the external
+        // menu opens on the release, so UI work here must not sit in front of it.
         smooth_platform::keys::external_start();
+        self.show_bar_for_start(monitor);
     }
 
-    /// Physical Win was already handed straight to the external menu by the hook; just show the bar.
+    /// Physical Win was already handed straight to the external menu by the hook; show the bar.
     pub fn show_bar_for_start(&mut self, monitor: Option<isize>) {
-        self.reveal_for_start(monitor);
+        if wins::external_start_menu_monitor().is_some() {
+            self.start_wait = None;
+            self.cancel(Tick::StartReveal);
+            self.reveal_for_start(monitor);
+        } else if self.start_wait.is_none() {
+            // Let the external menu get its first frame before Smooth touches its bar. Poll
+            // briefly so the taskbar still arrives with the menu, not seconds later.
+            self.start_wait = Some(Instant::now());
+            self.after(Tick::StartReveal, 12);
+        }
     }
 
     /// Open on the game's monitor even when the cursor is on another display.
