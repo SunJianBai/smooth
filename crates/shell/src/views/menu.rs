@@ -7,7 +7,7 @@ use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engi
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
-use smooth_core::start::Tile;
+use smooth_core::start::{Pin, Tile};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 use smooth_platform::stats::{may_end, Process};
@@ -122,6 +122,19 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 v.extend(start.folders().take(4).map(|f| i(g::FOLDER, &tr("Move to {}").replacen("{}", &f.name, 1), Act::Group(id.clone(), Tile::Folder(f.id)))));
                 v.push(i(g::ADD, &tr("New folder with {}").replacen("{}", &st.app_name(next), 1), Act::Group(id.clone(), Tile::App(next.into()))));
             }
+            if st.tiles() {
+                if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
+                    let tile = Tile::App(id.clone());
+                    if let Some(g) = groups.list.iter().find(|g| g.pins.contains(id)) {
+                        let large = g.pins.0.iter().any(|p| matches!(p, Pin::Large { app } if app == id));
+                        v.push(i(g::MORE, if large { tr("Make small") } else { tr("Make large") }, Act::ResizeTile(g.id, tile.clone())));
+                        if groups.list.len() > 1 {
+                            let base = tr("Move to {}");
+                            v.extend(groups.list.iter().filter(|to| to.id != g.id).map(|to| i(g::FOLDER, &base.replacen("{}", &to.name, 1), Act::MoveTile(g.id, tile.clone(), to.id))));
+                        }
+                    }
+                }
+            }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             if st.cfg.search.all_apps && !start.contains(id) {
                 let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
@@ -137,6 +150,77 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::Letters => vec![],
         Menu::StartFolder(id) => {
             vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id)), i(g::APPS, tr("Ungroup"), Act::Ungroup(*id))]
+        }
+        Menu::StartTile(tile) => {
+            let mut v = vec![];
+            let groups = st.cfg.bar.start_groups.as_ref();
+            let here = groups.and_then(|g| g.list.iter().find(|g| match tile {
+                Tile::App(id) => g.pins.contains(id),
+                Tile::Folder(id) => g.pins.folder(*id).is_some(),
+                Tile::Url(id) => g.pins.0.iter().any(|p| matches!(p, Pin::Url(u) if u.id == *id)),
+            }));
+            match tile {
+                Tile::Url(id) => {
+                    if let Some(u) = st.start_url_of(*id) {
+                        v.push(i(g::WINDOW, tr("Open"), Act::Url(u.url.clone())));
+                        v.push(i(g::EDIT, tr("Rename"), Act::EditUrl(*id)));
+                        v.push(i(g::COPY, tr("Copy the address"), Act::Copy(u.url.clone())));
+                    }
+                }
+                Tile::App(id) => v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))),
+                Tile::Folder(id) => {
+                    v.push(i(g::FOLDER, tr("Open folder"), Act::StartTile(tile.clone())));
+                    v.push(i(g::EDIT, tr("Rename"), Act::EditFolder(*id)));
+                }
+            }
+            if let (Some(g), Some(groups)) = (here, groups) {
+                if let Tile::App(id) = tile {
+                    let large = g.pins.0.iter().any(|p| matches!(p, Pin::Large { app } if app == id));
+                    v.push(i(g::MORE, if large { tr("Make small") } else { tr("Make large") }, Act::ResizeTile(g.id, tile.clone())));
+                }
+                if groups.list.len() > 1 {
+                    let base = tr("Move to {}");
+                    v.push(None);
+                    v.extend(groups.list.iter().filter(|to| to.id != g.id).map(|to| i(g::FOLDER, &base.replacen("{}", &to.name, 1), Act::MoveTile(g.id, tile.clone(), to.id))));
+                }
+                v.push(None);
+                match tile {
+                    Tile::App(id) => v.push(bad(g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.clone(), false))),
+                    Tile::Folder(id) => v.push(bad(g::UNPIN, tr("Ungroup"), Act::Ungroup(*id))),
+                    Tile::Url(id) => {
+                        let id = *id;
+                        v.push(bad(g::DELETE, tr("Remove from Start"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                            if let Some(groups) = c.bar.start_groups.as_mut() {
+                                for g in &mut groups.list {
+                                    g.pins.0.retain(|p| !matches!(p, Pin::Url(u) if u.id == id));
+                                }
+                            }
+                        }))));
+                    }
+                }
+            }
+            v
+        }
+        Menu::TileGroup(id) => {
+            let mut v = vec![
+                i(g::EDIT, tr("Rename"), Act::EditGroup(*id)),
+                i(g::ADD, tr("Web page"), Act::NewUrl(*id)),
+            ];
+            if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
+                if let Some(at) = groups.list.iter().position(|g| g.id == *id) {
+                    if at > 0 {
+                        v.push(i(g::LEFT, tr("Move group left"), Act::MoveGroup(*id, -1)));
+                    }
+                    if at + 1 < groups.list.len() {
+                        v.push(i(g::RIGHT, tr("Move group right"), Act::MoveGroup(*id, 1)));
+                    }
+                }
+                if groups.list.len() > 1 {
+                    v.push(None);
+                    v.push(bad(g::DELETE, tr("Remove group"), Act::RemoveGroup(*id)));
+                }
+            }
+            v
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.

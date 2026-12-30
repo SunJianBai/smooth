@@ -195,7 +195,7 @@ impl Axis {
         let mut way = speed * (1.0 - left) / slow;
         self.speed = speed * left;
         if bank != 0.0 {
-            let rise = 1000.0 / f.soften_ms;
+            let rise: f64 = 1000.0 / f.soften_ms as f64;
             if (rise - slow).abs() < 1e-4 {
                 self.speed += bank * slow * dt * left;
                 self.bank = bank * left;

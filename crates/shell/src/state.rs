@@ -80,6 +80,10 @@ pub enum Menu {
     One(String, isize),
     StartApp(String),
     StartFolder(u32),
+    /// What can be done with a tile in the groups of Start.
+    StartTile(Tile),
+    /// What can be done with a group of tiles.
+    TileGroup(u32),
     /// The letters all apps begin with.
     Letters,
     /// Asks first: many uninstallers do not.
@@ -203,6 +207,10 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// The name of a group of tiles, or of a tile of the web; the address of a new one.
+    GroupName,
+    UrlName,
+    UrlAddress,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +300,19 @@ pub enum Act {
     StartPin(String, bool),
     StartTile(Tile),
     EditFolder(u32),
+    /// Name a group of tiles, or a tile of the web.
+    EditGroup(u32),
+    EditUrl(u32),
+    NewUrl(u32),
+    /// A large tile becomes small and the other way round.
+    ResizeTile(u32, Tile),
+    /// A tile goes to another group of tiles.
+    MoveTile(u32, Tile, u32),
+    MoveGroup(u32, isize),
+    NewGroup,
+    RemoveGroup(u32),
+    /// Show all apps instead of the groups of tiles, or the groups again.
+    TileApps(bool),
     Ungroup(u32),
     /// Put an app into a folder, or into a new one together with another.
     Group(String, Tile),
@@ -801,6 +822,10 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
+    /// Whether the groups of tiles give way to the list of all apps.
+    pub tile_apps: bool,
+    /// The group of tiles, or the tile of the web, that is being named.
+    pub rename: Option<u32>,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
@@ -1005,6 +1030,8 @@ impl State {
             field: None,
             results: vec![],
             start_folder: None,
+        tile_apps: false,
+        rename: None,
             open_folders: Default::default(),
             pin_drag: None,
             clips: vec![],
@@ -1246,11 +1273,54 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// Whether Start shows tiles in groups.
+    pub fn tiles(&self) -> bool {
+        self.cfg.search.style == smooth_core::config::StartStyle::Tiles
+    }
+    /// The tiles of Start begin with the pins of the bar in one group, the first time they are chosen.
+    pub fn seed_tiles(&mut self) {
+        if !self.tiles() || self.cfg.bar.start_groups.is_some() {
+            return;
+        }
+        let pins = self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(&self.pins()));
+        self.cfg.bar.start_groups = Some(smooth_core::start::Groups::seeded(pins, smooth_core::i18n::tr("Pinned")));
+    }
+    /// The group of tiles that a drag, a folder or an edit is about; the first one otherwise.
+    pub fn tile_group(&self) -> Option<&smooth_core::start::TileGroup> {
+        let groups = self.cfg.bar.start_groups.as_ref()?;
+        let asked = self.pin_drag.as_ref().and_then(|d| d.board).or_else(|| self.start_folder.filter(|id| groups.folder(*id).is_some()).map(|id| groups.list.iter().find(|g| g.pins.folder(id).is_some()).map(|g| g.id)).flatten());
+        groups.current(asked)
+    }
+    /// The tile of the web with that number, wherever it is.
+    pub fn start_url_of(&self, id: u32) -> Option<&smooth_core::start::UrlTile> {
+        self.cfg.bar.start_groups.as_ref()?.list.iter().find_map(|g| g.pins.0.iter().find_map(|p| match p {
+            smooth_core::start::Pin::Url(u) if u.id == id => Some(u),
+            _ => None,
+        }))
+    }
+    /// Whether the app is a large tile in the group of tiles being shown.
+    pub fn tile_large(&self, id: &str) -> bool {
+        self.tile_group().is_some_and(|g| g.pins.0.iter().any(|p| matches!(p, smooth_core::start::Pin::Large { app } if app == id)))
+    }
     pub fn start_pins(&self) -> StartPins {
+        if self.tiles() {
+            return self.tile_group().map(|g| g.pins.clone()).unwrap_or_default();
+        }
         self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins()))
     }
     pub fn start_folder(&self) -> Option<&Folder> {
+        if self.tiles() {
+            return self.cfg.bar.start_groups.as_ref()?.folder(self.start_folder?);
+        }
         self.cfg.bar.start_pins.as_ref()?.folder(self.start_folder?)
+    }
+    /// The folder of Start with that number, in whatever is open.
+    pub fn start_folder_of(&self, id: u32) -> Option<&Folder> {
+        if self.tiles() {
+            self.cfg.bar.start_groups.as_ref()?.folder(id)
+        } else {
+            self.cfg.bar.start_pins.as_ref()?.folder(id)
+        }
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {

@@ -226,6 +226,13 @@ impl App {
                     let icon = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.drag_icon(cx, &pin)).and_then(Result::ok);
                     self.point(n, None);
                     self.st.pin_drag = Drag::new(&self.st.start_pins(), self.st.start_folder, &pin);
+                    // In the groups of tiles the drag stays inside the group it began in.
+                    if self.st.tiles() {
+                        let id = self.st.tile_group().map(|g| g.id);
+                        if let Some(d) = self.st.pin_drag.as_mut() {
+                            d.board = id;
+                        }
+                    }
                     self.grab = Grab::Start { win: h, slot, icon };
                     self.dirty |= topic::SEARCH;
                     self.drag_pin(n, x, y);
@@ -614,7 +621,7 @@ impl App {
         // The pictures of its windows are what one points at an app for.
         let rest = if calling { 1000 } else { [450, 250][windows.is_some() as usize] };
         if self.soft {
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
+            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(|w| crate::overlay::panel_owner(&self.st, w)) == Some(i)));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
@@ -966,9 +973,10 @@ impl App {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
                 if let Some(d) = self.st.pin_drag.take().filter(|d| win == h && button == Button::Left && d.folder == self.st.start_folder && self.panel() == Some(&What::Start)) {
+                    let board = d.board;
                     let mut pins = self.st.start_pins();
                     if d.finish(&mut pins, tr("New folder")) {
-                        self.arrange(|p| *p = pins);
+                        self.arrange_in(board, |p| *p = pins);
                     }
                 }
             }

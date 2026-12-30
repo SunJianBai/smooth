@@ -61,17 +61,23 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    panel_owner(w).filter(|_| !floats(st, w))
+    panel_owner(st, w).filter(|_| !floats(st, w))
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+    panel_owner(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at == StartAt::Middle)
 }
 
-/// The island that normally expands, even when the panel is set to float.
-pub fn panel_owner(w: &What) -> Option<Island> {
+/// The island that normally expands, even when the panel is set to float. Start comes out of the pill, or out of the dock its
+/// button is in, so that it follows the button wherever it was moved to.
+pub fn panel_owner(st: &State, w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Player | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Start => match st.cfg.search.start_at {
+            StartAt::Pill => Some(Island::Pill),
+            StartAt::Button => Some(Island::Apps),
+            StartAt::Middle => None,
+        },
         What::Quick(_) => Some(Island::Status),
         _ => layout::widget_owner(w),
     }
@@ -104,12 +110,6 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         }
         w if in_the_middle(w) => layout::middle(ctx, s),
         w if centred(st, w) => views::start::middle(st, ctx, s),
-        What::Start if st.cfg.search.start_at == StartAt::Button && !st.cfg.bar.edge.upright() => {
-            // Keep the animation attached to Apps but centre the resting panel.
-            let mut r = layout::popover(st, ctx, p.from, s);
-            r.x = (ctx.w - r.w) * 0.5;
-            r
-        }
         What::StartFolder(_) => p.from.center(s.0, s.1),
         What::Note => p.from,
         What::Menu(_) => layout::at(st, ctx, p.from.x, p.from.y, s),
@@ -713,7 +713,7 @@ impl Overlay {
         // Beside an upright bar a panel comes out of its island and goes back into it.
         let (side, scale) = (self.side, self.scale);
         let source = |w: &What, bar: &[(Island, Surface)]| {
-            let i = panel_owner(w).filter(|i| edge.upright() && *w != What::Start && side.shows(*i))?;
+            let i = panel_owner(st, w).filter(|i| edge.upright() && (*w != What::Start || *i == Island::Apps) && side.shows(*i))?;
             let r = bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)?;
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
@@ -1796,7 +1796,7 @@ mod tests {
         }
     }
     #[test]
-    fn horizontal_start_centres_even_when_apps_are_offset() {
+    fn horizontal_start_stays_with_its_button() {
         let sh = Gfx::fonts().unwrap();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
@@ -1807,10 +1807,16 @@ mod tests {
             st.cfg.bar.edge = edge;
             for x in [100., 1600.] {
                 let r = place_of(&st, &sh, ctx, &Panel { what: What::Start, monitor: 0, from: rect(x, 0., 40., 40.) }, None);
-                assert_eq!(r.cx(), ctx.w / 2.);
+                // Over the button, as far from the middle of the screen as the button is, and never off the screen.
+                assert!((r.cx() - (x + 20.)).abs() < r.w, "{edge:?} {x}: {r:?}");
+                assert!(r.x >= 0. && r.right() <= ctx.w, "{edge:?} {x}: {r:?}");
                 assert!(if edge == Edge::Bottom { r.bottom() < ctx.h - views::bar::H } else { r.y > views::bar::H });
             }
         }
+        // In the middle of the screen it does not follow the button.
+        st.cfg.search.start_at = StartAt::Middle;
+        let r = place_of(&st, &sh, ctx, &Panel { what: What::Start, monitor: 0, from: rect(100., 0., 40., 40.) }, None);
+        assert_eq!(r.cx(), ctx.w / 2.);
     }
     #[test]
     fn start_opens_where_it_is_told_to() {
@@ -1820,8 +1826,9 @@ mod tests {
             (st.cfg.bar.floating_panels, st.cfg.bar.edge) = (floating && !edge.upright(), edge);
             for at in [StartAt::Pill, StartAt::Middle, StartAt::Button] {
                 st.cfg.search.start_at = at;
-                assert_eq!(floats(&st, &What::Start), floating || at != StartAt::Pill);
+                assert_eq!(floats(&st, &What::Start), floating || at == StartAt::Middle);
                 assert_eq!(floats(&st, &What::Home), floating, "the others do not care");
+                assert_eq!(grows_from(&st, &What::Start), (!floating && at != StartAt::Middle).then_some(if at == StartAt::Pill { Island::Pill } else { Island::Apps }));
             }
         }
     }

@@ -6,12 +6,22 @@ use std::collections::HashSet;
 #[serde(transparent)]
 pub struct StartPins(pub Vec<Pin>);
 
-/// An app is still a string, so old lists of ids work as they are.
+/// An app is still a string, so old lists of ids work as they are. A large tile and a page of the web are tiles of the
+/// Start menu of the Windows 10 kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Pin {
     App(String),
     Folder(Folder),
+    Large { app: String },
+    Url(UrlTile),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UrlTile {
+    pub id: u32,
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,11 +31,192 @@ pub struct Folder {
     pub apps: Vec<String>,
 }
 
+impl Pin {
+    /// The app it stands for, if any.
+    pub fn app(&self) -> Option<&str> {
+        match self {
+            Pin::App(a) | Pin::Large { app: a } => Some(a),
+            _ => None,
+        }
+    }
+    /// A large tile takes four cells.
+    pub fn large(&self) -> bool {
+        matches!(self, Pin::Large { .. })
+    }
+    /// A name to show under the tile when the app has no name of its own yet.
+    pub fn title(&self) -> Option<&str> {
+        match self {
+            Pin::Url(u) => Some(&u.name),
+            _ => None,
+        }
+    }
+}
+
+/// The pinned tiles of Start in groups, as the Start menu of Windows 10 has them. Each group is a list of its own; a drag stays
+/// inside the group it began in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Groups {
+    pub list: Vec<TileGroup>,
+    /// The next free number for a folder or a tile of the web.
+    pub next: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TileGroup {
+    pub id: u32,
+    pub name: String,
+    pub pins: StartPins,
+}
+
+/// Where a pin is in a grid: which pin, which cell, and how many cells it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub pin: usize,
+    pub col: usize,
+    pub row: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Lay the pins out row by row. A large tile needs four free cells together; where none are at the end of a row it moves on to
+/// the next one and leaves the cell free.
+pub fn spread(pins: &[Pin], cols: usize) -> (Vec<Slot>, usize) {
+    let mut taken: Vec<Vec<bool>> = vec![];
+    let mut out = vec![];
+    let free = |taken: &Vec<Vec<bool>>, col: usize, row: usize, w: usize, h: usize| (0..h).all(|y| (0..w).all(|x| !taken[row + y][col + x]));
+    for (pin, p) in pins.iter().enumerate() {
+        let (w, h) = if p.large() { (2, 2) } else { (1, 1) };
+        let mut found = None;
+        'rows: for row in 0.. {
+            if row + h > taken.len() {
+                taken.resize(row + h, vec![false; cols]);
+            }
+            for col in 0..=cols.saturating_sub(w) {
+                if free(&taken, col, row, w, h) {
+                    found = Some((col, row));
+                    break 'rows;
+                }
+            }
+        }
+        let (col, row) = found.unwrap_or((0, 0));
+        for y in 0..h {
+            for x in 0..w {
+                taken[row + y][col + x] = true;
+            }
+        }
+        out.push(Slot { pin, col, row, w, h });
+    }
+    (out, taken.len())
+}
+
+pub const GROUP_COLS: usize = 4;
+
+impl Groups {
+    pub fn group(&self, id: u32) -> Option<&TileGroup> {
+        self.list.iter().find(|g| g.id == id)
+    }
+    pub fn group_mut(&mut self, id: u32) -> Option<&mut TileGroup> {
+        self.list.iter_mut().find(|g| g.id == id)
+    }
+    /// The group a drag or a folder view is about; the first one otherwise.
+    pub fn current(&self, id: Option<u32>) -> Option<&TileGroup> {
+        id.and_then(|id| self.group(id)).or_else(|| self.list.first())
+    }
+    pub fn folder(&self, id: u32) -> Option<&Folder> {
+        self.list.iter().find_map(|g| g.pins.folder(id))
+    }
+    /// A number nobody has yet.
+    pub fn fresh(&mut self) -> u32 {
+        self.next = (1..).find(|n| !self.list.iter().any(|g| g.id == *n || g.pins.folder(*n).is_some() || g.pins.0.iter().any(|p| matches!(p, Pin::Url(u) if u.id == *n)))).unwrap();
+        self.next += 1;
+        self.next - 1
+    }
+    pub fn new_group(&mut self, base: &str) -> u32 {
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.list.iter().any(|g| g.name == name) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        let id = self.fresh();
+        self.list.push(TileGroup { id, name, pins: StartPins::default() });
+        id
+    }
+    pub fn rename_group(&mut self, id: u32, name: &str) {
+        if let Some(g) = self.group_mut(id).filter(|_| !name.trim().is_empty()) {
+            g.name = name.trim().into();
+        }
+    }
+    pub fn move_group(&mut self, id: u32, by: isize) {
+        if let Some(i) = self.list.iter().position(|g| g.id == id) {
+            let to = (i as isize + by).clamp(0, self.list.len() as isize - 1) as usize;
+            crate::layout::move_item(&mut self.list, i, to);
+        }
+    }
+    /// Takes the group away; what was in it goes to the group before, or to the first one when it was the first.
+    pub fn remove_group(&mut self, id: u32) {
+        if self.list.len() < 2 {
+            return;
+        }
+        let Some(i) = self.list.iter().position(|g| g.id == id) else { return };
+        let gone = self.list.remove(i);
+        let to = if i == 0 { 0 } else { i - 1 };
+        self.list[to].pins.0.extend(gone.pins.0);
+        self.list[to].pins.repair();
+    }
+    /// A tile goes to another group, at the end of it.
+    pub fn move_to(&mut self, from: u32, tile: &Tile, to: u32) {
+        if from == to {
+            return;
+        }
+        let pin = self.group_mut(from).and_then(|g| g.pins.take(tile));
+        if let Some(p) = pin {
+            if let Some(g) = self.group_mut(to) {
+                g.pins.0.push(p);
+                g.pins.repair();
+            }
+        }
+    }
+    /// Small becomes large and the other way round.
+    pub fn resize(&mut self, group: u32, tile: &Tile) -> bool {
+        let Some(g) = self.group_mut(group) else { return false };
+        let Some(p) = g.pins.0.iter_mut().find(|p| p.matches(tile)) else { return false };
+        *p = match p {
+            Pin::App(a) => Pin::Large { app: a.clone() },
+            Pin::Large { app } => Pin::App(app.clone()),
+            _ => return false,
+        };
+        true
+    }
+    pub fn add_url(&mut self, group: u32, name: &str, url: &str) {
+        let id = self.fresh();
+        let name = if name.trim().is_empty() { url.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() } else { name.trim().to_owned() };
+        if let Some(g) = self.group_mut(group) {
+            g.pins.0.push(Pin::Url(UrlTile { id, name, url: url.trim().into() }));
+        }
+    }
+    pub fn rename_url(&mut self, id: u32, name: &str) {
+        for g in &mut self.list {
+            if let Some(Pin::Url(u)) = g.pins.0.iter_mut().find(|p| matches!(p, Pin::Url(u) if u.id == id)) {
+                if !name.trim().is_empty() {
+                    u.name = name.trim().into();
+                }
+            }
+        }
+    }
+    /// The first group, made of what Start had pinned before.
+    pub fn seeded(pins: StartPins, name: &str) -> Self {
+        Self { list: vec![TileGroup { id: 1, name: name.into(), pins }], next: 2 }
+    }
+}
+
 /// A drag refers to an item, never to its position in a list that may change under the pointer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Tile {
     App(String),
     Folder(u32),
+    Url(u32),
 }
 
 /// A boundary before the given slot, or the shortcut at that slot in the displayed grid.
@@ -58,6 +249,8 @@ pub enum Target {
 
 pub struct Drag {
     pub folder: Option<u32>,
+    /// The group of tiles of the Windows 10 kind of Start it is about, where tiles do not slide while one is held.
+    pub board: Option<u32>,
     pub tiles: Vec<Tile>,
     pub from: usize,
     pub gap: usize,
@@ -68,7 +261,7 @@ impl Drag {
     pub fn new(pins: &StartPins, folder: Option<u32>, pin: &Tile) -> Option<Self> {
         let tiles = pins.tiles(folder)?;
         let from = tiles.iter().position(|t| t == pin)?;
-        Some(Self { folder, tiles, from, gap: from, target: Target::Cancel })
+        Some(Self { folder, board: None, tiles, from, gap: from, target: Target::Cancel })
     }
 
     /// The held tile leaves a hole. All intervening tiles move one place towards its old position.
@@ -138,8 +331,9 @@ impl Drag {
 impl Pin {
     fn matches(&self, tile: &Tile) -> bool {
         match (self, tile) {
-            (Pin::App(a), Tile::App(b)) => a == b,
+            (Pin::App(a) | Pin::Large { app: a }, Tile::App(b)) => a == b,
             (Pin::Folder(f), Tile::Folder(id)) => f.id == *id,
+            (Pin::Url(u), Tile::Url(id)) => u.id == *id,
             _ => false,
         }
     }
@@ -163,8 +357,9 @@ impl StartPins {
 
     pub fn contains(&self, id: &str) -> bool {
         self.0.iter().any(|p| match p {
-            Pin::App(a) => a == id,
+            Pin::App(a) | Pin::Large { app: a } => a == id,
             Pin::Folder(f) => f.apps.iter().any(|a| a == id),
+            Pin::Url(_) => false,
         })
     }
 
@@ -175,14 +370,21 @@ impl StartPins {
             }
         } else {
             self.0.retain_mut(|p| match p {
-                Pin::App(a) => a != id,
+                Pin::App(a) | Pin::Large { app: a } => a != id,
                 Pin::Folder(f) => {
                     f.apps.retain(|a| a != id);
                     true
                 }
+                Pin::Url(_) => true,
             });
             self.dissolve();
         }
+    }
+
+    /// Take one pin out, to put it somewhere else.
+    pub fn take(&mut self, tile: &Tile) -> Option<Pin> {
+        let i = self.0.iter().position(|p| p.matches(tile))?;
+        Some(self.0.remove(i))
     }
 
     /// Move a tile by some places, up to the end of the grid.
@@ -200,14 +402,14 @@ impl StartPins {
     pub fn neighbour(&self, id: &str) -> Option<&str> {
         let at = self.0.iter().position(|p| p.matches(&Tile::App(id.into())))?;
         [Some(at + 1), at.checked_sub(1)].into_iter().flatten().find_map(|i| match self.0.get(i)? {
-            Pin::App(a) => Some(a.as_str()),
-            Pin::Folder(_) => None,
+            Pin::App(a) | Pin::Large { app: a } => Some(a.as_str()),
+            _ => None,
         })
     }
     pub fn folders(&self) -> impl Iterator<Item = &Folder> {
         self.0.iter().filter_map(|p| match p {
             Pin::Folder(f) => Some(f),
-            Pin::App(_) => None,
+            _ => None,
         })
     }
 
@@ -230,8 +432,9 @@ impl StartPins {
             self.0
                 .iter()
                 .map(|p| match p {
-                    Pin::App(a) => Tile::App(a.clone()),
+                    Pin::App(a) | Pin::Large { app: a } => Tile::App(a.clone()),
                     Pin::Folder(f) => Tile::Folder(f.id),
+                    Pin::Url(u) => Tile::Url(u.id),
                 })
                 .collect()
         })
@@ -258,11 +461,12 @@ impl StartPins {
         }
         match &mut self.0[j] {
             Pin::Folder(f) => f.apps.push(app.clone()),
-            Pin::App(other) => {
+            Pin::App(other) | Pin::Large { app: other } => {
                 let apps = vec![other.clone(), app.clone()];
                 let id = (1..).find(|&id| self.folder(id).is_none()).unwrap();
                 self.0[j] = Pin::Folder(Folder { id, name: self.folder_name(name), apps });
             }
+            Pin::Url(_) => return false,
         }
         self.0.remove(i);
         true
@@ -294,12 +498,13 @@ impl StartPins {
     pub fn mend(&mut self, mut resolve: impl FnMut(&str) -> String) {
         for p in &mut self.0 {
             match p {
-                Pin::App(a) => *a = resolve(a),
+                Pin::App(a) | Pin::Large { app: a } => *a = resolve(a),
                 Pin::Folder(f) => {
                     for a in &mut f.apps {
                         *a = resolve(a);
                     }
                 }
+                Pin::Url(_) => {}
             }
         }
         self.repair();
@@ -309,8 +514,15 @@ impl StartPins {
     pub fn repair(&mut self) {
         let mut apps = HashSet::new();
         let mut folders = HashSet::new();
+        let mut urls = HashSet::new();
         self.0.retain_mut(|p| match p {
-            Pin::App(a) => apps.insert(a.clone()),
+            Pin::App(a) | Pin::Large { app: a } => apps.insert(a.clone()),
+            Pin::Url(u) => {
+                if !urls.insert(u.id) {
+                    u.id = (1..).find(|id| urls.insert(*id)).unwrap();
+                }
+                true
+            }
             Pin::Folder(f) => {
                 if !folders.insert(f.id) {
                     f.id = (1..).find(|id| folders.insert(*id)).unwrap();

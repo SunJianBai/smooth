@@ -10,6 +10,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+mod tiles;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -193,6 +194,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
+        What::Start if st.tiles() => (format!("start{}{}{}{:?}", st.draft(Field::Search).trim().is_empty(), st.tile_apps, st.rename.is_some(), st.cfg.bar.start_groups), String::new()),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
@@ -204,6 +206,11 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     Key { shell, content }
 }
 
+/// Start with tiles in groups, as long as nothing is looked for: typing turns it into search like the other one.
+fn tiled(st: &State) -> bool {
+    st.tiles() && st.draft(Field::Search).trim().is_empty()
+}
+
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
@@ -212,7 +219,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
         What::Calendar => home::month_size(st, ctx),
+        What::Start if tiled(st) => tiles::size(st, ctx),
         What::Start => start::size(st, ctx),
+        What::StartFolder(_) if st.tiles() => tiles::folder_size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -259,7 +268,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
         What::Calendar => home::month(ui),
+        What::Start if tiled(ui.st) => tiles::draw(ui),
         What::Start => start::draw(ui),
+        What::StartFolder(_) if ui.st.tiles() => tiles::folder(ui),
         What::StartFolder(_) => start::folder(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -289,7 +300,9 @@ pub use home::{crowded_out, day, day_row};
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home | What::Player => home::body(ui),
+        What::Start if tiled(ui.st) => tiles::body(ui),
         What::Start => start::body(ui),
+        What::StartFolder(_) if ui.st.tiles() => tiles::folder_body(ui),
         What::StartFolder(_) => start::folder_body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),

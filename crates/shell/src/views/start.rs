@@ -217,7 +217,7 @@ fn miniature(r: Rect, count: usize, i: usize) -> Rect {
     r.center(size, size).offset(x, y)
 }
 
-fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str> + Clone) {
+pub fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str> + Clone) {
     if !ui.p.sees(r.inset(-4.0, -4.0)) {
         return;
     }
@@ -251,8 +251,13 @@ pub fn drag_icon(ui: &Ui, tile: &Tile) {
     match tile {
         Tile::App(id) => app_icon(ui, r, id),
         Tile::Folder(id) => {
-            if let Some(f) = ui.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) {
+            if let Some(f) = ui.st.start_folder_of(*id) {
                 folder_icon(ui, r, f.apps.iter().map(String::as_str));
+            }
+        }
+        Tile::Url(id) => {
+            if ui.st.start_url_of(*id).is_some() {
+                url_icon(ui, r);
             }
         }
     }
@@ -301,27 +306,49 @@ fn tile_name(ui: &Ui, r: Rect, name: &str) {
 pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
     let q = r.inset(4.0, 3.0);
     let icon = tile_icon(q);
-    let pins = ui.st.cfg.bar.start_pins.as_ref();
     match (tile, group) {
         (Tile::App(id), None) => {
+            if ui.st.tile_large(id) {
+                return large_tile(ui, q, id);
+            }
             app_icon(ui, icon, id);
             tile_name(ui, r, &ui.st.app_name(id));
+        }
+        (Tile::Url(id), None) => {
+            let Some(u) = ui.st.start_url_of(*id) else { return };
+            url_icon(ui, icon);
+            tile_name(ui, r, &u.name);
         }
         (Tile::App(id), Some(held)) => {
             folder_icon(ui, icon, [id.as_str(), held].into_iter());
             let base = tr("New folder");
-            let name = pins.map_or_else(|| base.to_owned(), |p| p.folder_name(base));
+            let name = ui.st.start_pins().folder_name(base);
             tile_name(ui, r, &name);
         }
         (Tile::Folder(id), _) => {
-            let Some(f) = pins.and_then(|p| p.folder(*id)) else { return };
+            let Some(f) = ui.st.start_folder_of(*id) else { return };
             folder_icon(ui, icon, f.apps.iter().map(String::as_str).chain(group));
             tile_name(ui, r, &f.name);
         }
+        (Tile::Url(_), Some(_)) => {}
     }
     if group.is_some() {
         ui.p.stroke(q.inset(1.0, 1.0), 15.0, 2.0, ui.c.accent);
     }
+}
+
+/// A tile of two cells by two: the icon in its middle, the name at the bottom.
+pub fn large_tile(ui: &Ui, q: Rect, id: &str) {
+    let size = q.w.min(q.h) * 0.42;
+    app_icon(ui, q.center(size, size).offset(0.0, -8.0), id);
+    let name = ui.st.app_name(id);
+    ui.p.text(&name, rect(q.x + 12.0, q.bottom() - 28.0, q.w - 24.0, 18.0), crate::ui::Ui::style(13.0, 600, ui.c.text, smooth_compose::painter::Align::Left));
+}
+
+/// The globe that stands for a page of the web.
+pub fn url_icon(ui: &Ui, r: Rect) {
+    ui.p.fill(r.center(40.0, 40.0), 10.0, ui.c.accent.alpha(0.18));
+    ui.p.icon(g::GLOBE, r.center(24.0, 24.0), 24.0, ui.c.accent);
 }
 
 fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
@@ -346,11 +373,17 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
                     ui.spot(q, &st.app_name(id), 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
                 }
                 Tile::Folder(id) => {
-                    let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
+                    let Some(f) = st.start_folder_of(*id) else { continue };
                     let s = ui.spot(q, &f.name, 16.0, act);
                     s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
                     s.detail = tr("Folder").into();
                     s.tip = Some(f.name.clone());
+                }
+                Tile::Url(id) => {
+                    let Some(u) = st.start_url_of(*id) else { continue };
+                    let s = ui.spot(q, &u.name, 16.0, act);
+                    s.alt = Act::Open(What::Menu(Menu::StartTile(tile.clone())));
+                    s.tip = Some(u.url.clone());
                 }
             }
             paint_tile(ui, r, tile, None);

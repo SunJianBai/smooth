@@ -177,6 +177,10 @@ choice!(
     StartButton { Smooth, Squares, Picture, Hidden }
 );
 choice!(StartSize { Small, Normal, Large });
+choice!(
+    /// How Start looks: the panel of Smooth, or tiles in groups as the Start menu of Windows 10 had them.
+    StartStyle { Standard, Tiles }
+);
 choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant, Startpage, Ecosia, Kagi, Own });
 
 impl Engine {
@@ -578,6 +582,8 @@ pub struct Bar {
     /// Start follows the bar until its first edit.
     pub start_button: StartButton,
     pub start_pins: Option<crate::start::StartPins>,
+    /// The tiles of Start in their groups, once the tiles are chosen.
+    pub start_groups: Option<crate::start::Groups>,
     /// Persistent notification icon identities, in the order they were pinned: `guid:…`, or what `tray_key` says.
     pub tray_pins: Vec<String>,
     /// The others the way somebody has put them. New ones come last.
@@ -1012,6 +1018,7 @@ pub struct SearchCfg {
     pub everything: bool,
     /// The Windows key and the button open the Start menu of Windows.
     pub windows_start: bool,
+    pub style: StartStyle,
     pub start_at: StartAt,
     pub start_size: StartSize,
     pub pinned: bool,
@@ -1332,6 +1339,7 @@ impl Default for Bar {
             start_button: StartButton::Smooth,
             profiles: BTreeMap::new(),
             start_pins: None,
+            start_groups: None,
             lock_apps: false,
             tray_preview: false,
             collapsed: [false; 3],
@@ -1397,6 +1405,7 @@ impl Default for SearchCfg {
             files: true,
             everything: false,
             windows_start: false,
+            style: StartStyle::Standard,
             start_at: StartAt::Button,
             start_size: StartSize::Normal,
             pinned: true,
@@ -1638,6 +1647,11 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
+        if let Some(groups) = &mut self.bar.start_groups {
+            for g in &mut groups.list {
+                g.pins.repair();
+            }
+        }
         self.bar.repair_positions();
         self.scroll.repair();
         crate::knob::Knob::ALL.iter().for_each(|k| k.repair(&mut self.look));
@@ -1798,6 +1812,27 @@ seconds = 0
         cfg.bar.start_pins.as_mut().unwrap().set_pin("a", false);
         cfg.repair();
         assert_eq!(cfg.bar.start_pins.unwrap(), crate::start::StartPins::from_bar(&["b".into(), "c".into()]));
+    }
+
+    #[test]
+    fn groups_of_tiles_round_trip() {
+        use crate::start::{Groups, Pin, StartPins};
+        let mut cfg = Config::default();
+        cfg.search.style = StartStyle::Tiles;
+        let pins = StartPins(vec![
+            Pin::App("a".into()),
+            Pin::Large { app: "b".into() },
+            Pin::Url(crate::start::UrlTile { id: 5, name: "Site".into(), url: "https://example.com".into() }),
+            Pin::Folder(crate::start::Folder { id: 6, name: "Work".into(), apps: vec!["c".into(), "d".into()] }),
+        ]);
+        let mut groups = Groups::seeded(pins.clone(), "Pinned");
+        let id = groups.new_group("Group");
+        groups.move_to(1, &crate::start::Tile::App("a".into()), id);
+        cfg.bar.start_groups = Some(groups);
+        let back = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        assert_eq!(back, cfg);
+        assert_eq!(back.search.style, StartStyle::Tiles);
+        assert_eq!(back.bar.start_groups.as_ref().unwrap().list.len(), 2);
     }
 
     #[test]

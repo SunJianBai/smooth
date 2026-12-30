@@ -263,7 +263,7 @@ impl Body {
     fn moving_pins(&mut self, cx: &Cx, w: &What) -> Result<()> {
         let kids = self.scroller.Children()?;
         let mut old = std::mem::take(&mut self.pins);
-        if let Some(d) = cx.st.pin_drag.as_ref().filter(|d| d.folder.is_some() == matches!(w, What::StartFolder(_))) {
+        if let Some(d) = cx.st.pin_drag.as_ref().filter(|d| d.board.is_none() && d.folder.is_some() == matches!(w, What::StartFolder(_))) {
             for (i, tile) in d.tiles.iter().enumerate() {
                 if i == d.from {
                     continue;

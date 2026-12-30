@@ -344,7 +344,111 @@ impl List<'_, '_, '_> {
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
-    /// A choice among many, which opens as a menu under the pointer.
+    /// The style of Start as cards, each with a drawing of what it looks like.
+    fn styles(&mut self) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Look {
+            Standard,
+            Tiles,
+            External,
+        }
+        let act = |k: Look| -> Change {
+            match k {
+                Look::Standard => Rc::new(|c: &mut Config| {
+                    c.search.windows_start = false;
+                    c.search.style = StartStyle::Standard;
+                }),
+                Look::Tiles => Rc::new(|c: &mut Config| {
+                    c.search.windows_start = false;
+                    c.search.style = StartStyle::Tiles;
+                }),
+                Look::External => Rc::new(|c: &mut Config| c.search.windows_start = true),
+            }
+        };
+        let title = tr("Style of Start");
+        let cfg = &self.ui.st.cfg;
+        let now = if cfg.search.windows_start {
+            Look::External
+        } else if cfg.search.style == StartStyle::Tiles {
+            Look::Tiles
+        } else {
+            Look::Standard
+        };
+        let cards = [
+            (Look::Standard, tr("Smooth standard"), tr("The list of apps and pins that Smooth has always shown")),
+            (Look::Tiles, tr("Smooth tiles"), tr("Groups of tiles in the style of Windows 10, made by Smooth itself")),
+            (Look::External, tr("Start11"), tr("The menu of Start11 takes over, if it is installed")),
+        ];
+        if self.find.is_some() {
+            self.choose(title, "", &cards.iter().map(|(k, name, _)| ((*name).to_string(), *k == now, Act::Set(act(*k)))).collect::<Vec<_>>());
+            return;
+        }
+        if !self.wanted(title, "") {
+            return;
+        }
+        self.a.cut_top(8.0);
+        let r = self.a.cut_top(156.0).inset(0.0, 3.0);
+        if self.dry {
+            return;
+        }
+        let gap = 10.0;
+        let w = (r.w - 2.0 * ROW_PAD - 2.0 * gap) / 3.0;
+        for (i, (kind, name, desc)) in cards.into_iter().enumerate() {
+            let tile = rect(r.x + ROW_PAD + i as f32 * (w + gap), r.y, w, r.h);
+            let on = kind == now;
+            let c = self.ui.c;
+            let fg = if on { c.on_accent } else { c.text };
+            let soft = if on { c.on_accent.alpha(0.72) } else { c.dim };
+            self.ui.p.fill(tile, ROW_RADIUS, if on { c.accent } else { c.card });
+            self.ui.p.stroke(tile, ROW_RADIUS, 1.0, if on { c.accent } else { c.line });
+            // A small drawing of the menu: its panel, on top of the pill of the bar.
+            let pv = rect(tile.x + 14.0, tile.y + 12.0, tile.w - 28.0, 76.0);
+            let panel = rect(pv.x + pv.w * 0.14, pv.y, pv.w * 0.72, 58.0);
+            let fill = if on { c.on_accent.alpha(0.2) } else { c.track };
+            let mark = if on { c.on_accent.alpha(0.8) } else { c.dim };
+            self.ui.p.fill(panel, 8.0, fill);
+            let pill = rect(pv.x + pv.w * 0.24, pv.y + 64.0, pv.w * 0.52, 8.0);
+            self.ui.p.fill(pill, 4.0, fill);
+            match kind {
+                Look::Standard => {
+                    let bar = rect(panel.x + 7.0, panel.y + 8.0, panel.w * 0.3, 42.0);
+                    self.ui.p.fill(bar, 4.0, mark);
+                    for j in 0..4 {
+                        let cell = rect(panel.x + panel.w * 0.38 + (j % 2) as f32 * (panel.w * 0.27), panel.y + 8.0 + (j / 2) as f32 * 22.0, panel.w * 0.23, 18.0);
+                        self.ui.p.fill(cell, 4.0, mark.alpha(0.6));
+                    }
+                }
+                Look::Tiles => {
+                    let s = 16.0;
+                    let g2 = 4.0;
+                    let x0 = panel.x + 13.0;
+                    let y0 = panel.y + 9.0;
+                    let big = rect(x0, y0, s * 2.0 + g2, s * 2.0 + g2);
+                    self.ui.p.fill(big, 5.0, mark.alpha(0.7));
+                    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                        let cell = rect(x0 + 2.0 * s + 2.0 * g2 + x * (s + g2), y0 + y * (s + g2), s, s);
+                        self.ui.p.fill(cell, 4.0, mark.alpha(0.45));
+                    }
+                    for x in 0..3 {
+                        let cell = rect(x0 + (x as f32) * (s + g2), y0 + 2.0 * s + 2.0 * g2, s, s * 0.5 + 0.0);
+                        self.ui.p.fill(cell, 4.0, mark.alpha(0.35));
+                    }
+                }
+                Look::External => {
+                    let bar = rect(panel.x + 8.0, panel.y + 9.0, panel.w - 16.0, 10.0);
+                    self.ui.p.fill(bar, 4.0, mark);
+                    let mid = rect(panel.x + 8.0, panel.y + 25.0, panel.w * 0.5, 25.0);
+                    self.ui.p.fill(mid, 4.0, mark.alpha(0.55));
+                }
+            }
+            self.ui.text(name, rect(tile.x + 14.0, tile.y + 96.0, tile.w - 28.0, 20.0), 13.5, 600, fg);
+            self.ui.para(desc, rect(tile.x + 14.0, tile.y + 118.0, tile.w - 28.0, 32.0), 11.5, soft);
+            let spot = self.ui.spot(tile, name, 12.0, Act::Set(act(kind)));
+            spot.glow = None;
+            spot.role = Role::Radio(on);
+            spot.detail = desc.into();
+        }
+    }    /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
         let w = (widest + 68.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
         let Some(q) = self.row(title, sub, w) else { return };
@@ -611,7 +715,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.engine",
             "search.files",
             "search.everything",
-            "search.windows_start",
+            "search.style",
             "search.start_at",
             "search.start_size",
             "search.pinned",
@@ -640,7 +744,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.shots",
             "alerts.downloads",
         ],
-        Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
+        Page::Keys => &["general.win_key", "search.windows_start", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
@@ -1279,41 +1383,50 @@ fn search(l: &mut List) {
         l.toggle("Everything", tr("While that program is running, it finds the files, on all disks"), cfg.search.everything, |c| c.search.everything ^= true);
     }
     l.section(tr("Start"));
-    let look = |to: StartButton| Act::Set(Rc::new(move |c: &mut Config| c.bar.start_button = to));
-    let now = cfg.bar.start_button;
-    let mut buttons = vec![
-        (smooth_core::APP.to_string(), now == StartButton::Smooth, look(StartButton::Smooth)),
-        (tr("Squares").into(), now == StartButton::Squares, look(StartButton::Squares)),
-        // Choosing it again is the way to another one.
-        (tr("Picture…").into(), now == StartButton::Picture, Act::ChooseIcon(super::bar::START.into())),
-    ];
-    if cfg.general.win_key {
-        buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
-    }
-    l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
-    l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
-    // Floating panels are at their buttons, and so is Start then.
-    let places = [(tr("At the pill"), StartAt::Pill), (tr("In the middle"), StartAt::Middle), (tr("At its button"), StartAt::Button)];
-    let places = &places[cfg.bar.floats() as usize..];
-    let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
-    let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
-    l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
-    l.pick(tr("Size of Start"), "", picks!(cfg.search.start_size, search.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
-    l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
-    if cfg.search.pinned {
-        l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
-    }
-    l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
-    l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);
-    l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
-    if cfg.search.all_apps {
-        l.pick(tr("Arrange all apps"), "", picks!(cfg.search.apps_as, search.apps_as; tr("Grid") => AppsAs::Grid, tr("List") => AppsAs::List));
-        if cfg.search.apps_as == AppsAs::List {
-            l.toggle(tr("Folders of the Windows menu"), tr("Apps that Windows keeps together stay together"), cfg.search.folders, |c| c.search.folders ^= true);
+    l.styles();
+    let external = cfg.search.windows_start;
+    if external {
+        l.note(tr("Start11 opens in place of this menu. Choose Smooth standard or Smooth tiles to use the menu of Smooth again."));
+    } else {
+        let look = |to: StartButton| Act::Set(Rc::new(move |c: &mut Config| c.bar.start_button = to));
+        let now = cfg.bar.start_button;
+        let mut buttons = vec![
+            (smooth_core::APP.to_string(), now == StartButton::Smooth, look(StartButton::Smooth)),
+            (tr("Squares").into(), now == StartButton::Squares, look(StartButton::Squares)),
+            // Choosing it again is the way to another one.
+            (tr("Picture…").into(), now == StartButton::Picture, Act::ChooseIcon(super::bar::START.into())),
+        ];
+        if cfg.general.win_key {
+            buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
         }
-        for id in &cfg.search.hidden {
-            let k = id.clone();
-            l.button(&st.app_name(id), tr("Hidden from Start"), tr("Show again"), Act::Set(Rc::new(move |c| c.search.hidden.retain(|x| *x != k))));
+        l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
+        // Floating panels are at their buttons, and so is Start then.
+        let places = [(tr("At the pill"), StartAt::Pill), (tr("In the middle"), StartAt::Middle), (tr("At its button"), StartAt::Button)];
+        let places = &places[cfg.bar.floats() as usize..];
+        let now = places.iter().map(|p| p.1).find(|p| *p == cfg.search.start_at).unwrap_or(StartAt::Button);
+        let put = |to: StartAt| -> Change { Rc::new(move |c: &mut Config| c.search.start_at = to) };
+        l.pick(tr("Where Start opens"), "", &places.iter().map(|(name, to)| (*name, now == *to, put(*to))).collect::<Vec<_>>());
+        l.pick(tr("Size of Start"), "", picks!(cfg.search.start_size, search.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
+        if cfg.search.style == StartStyle::Tiles {
+            l.note(tr("Tiles are arranged in the menu itself: drag them, right-click one for its size or to move it to another group, and right-click the name of a group to rename it."));
+        } else {
+            l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
+            if cfg.search.pinned {
+                l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
+            }
+            l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+            l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);
+            l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            if cfg.search.all_apps {
+                l.pick(tr("Arrange all apps"), "", picks!(cfg.search.apps_as, search.apps_as; tr("Grid") => AppsAs::Grid, tr("List") => AppsAs::List));
+                if cfg.search.apps_as == AppsAs::List {
+                    l.toggle(tr("Folders of the Windows menu"), tr("Apps that Windows keeps together stay together"), cfg.search.folders, |c| c.search.folders ^= true);
+                }
+                for id in &cfg.search.hidden {
+                    let k = id.clone();
+                    l.button(&st.app_name(id), tr("Hidden from Start"), tr("Show again"), Act::Set(Rc::new(move |c| c.search.hidden.retain(|x| *x != k))));
+                }
+            }
         }
     }
     l.section(tr("Good to know"));
@@ -1384,6 +1497,12 @@ fn keys(l: &mut List) {
     let cfg = &st.cfg;
     l.section(tr("Taken over from Windows"));
     l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
+    l.toggle(
+        tr("Use the Start menu of Windows"),
+        tr("Start11 or the menu of Windows opens in place of Smooth's Start"),
+        cfg.search.windows_start,
+        |c| c.search.windows_start ^= true,
+    );
     l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del or Ctrl+W closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
     if cfg.general.alt_tab {
         l.toggle(tr("Alt and the key above Tab"), tr("Goes through the windows of the app in front"), cfg.switcher.same_app, |c| c.switcher.same_app ^= true);

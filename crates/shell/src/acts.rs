@@ -213,6 +213,61 @@ impl App {
             }
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
             Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
+            Act::StartTile(Tile::Url(id)) => {
+                if let Some(u) = self.st.start_url_of(id) {
+                    self.act(Act::Url(u.url.clone()), at);
+                }
+            }
+            Act::EditGroup(id) => {
+                let Some(g) = self.st.cfg.bar.start_groups.as_ref().and_then(|g| g.group(id)) else { return };
+                let mut name = TextBox::new(&g.name);
+                name.select_all();
+                self.st.rename = Some(id);
+                self.st.drafts.insert(Field::GroupName, name);
+                self.set_field(Some(Field::GroupName));
+            }
+            Act::EditUrl(id) => {
+                let Some(u) = self.st.start_url_of(id) else { return };
+                let mut name = TextBox::new(&u.name);
+                name.select_all();
+                self.st.rename = Some(id);
+                self.st.drafts.insert(Field::UrlName, name);
+                self.set_field(Some(Field::UrlName));
+            }
+            Act::NewUrl(group) => {
+                self.st.rename = Some(group);
+                self.st.drafts.insert(Field::UrlAddress, TextBox::default());
+                self.set_field(Some(Field::UrlAddress));
+            }
+            Act::ResizeTile(group, tile) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.resize(group, &tile);
+                }
+            }),
+            Act::MoveTile(from, tile, to) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.move_to(from, &tile, to);
+                }
+            }),
+            Act::MoveGroup(id, by) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.move_group(id, by);
+                }
+            }),
+            Act::NewGroup => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.new_group(tr("Group"));
+                }
+            }),
+            Act::RemoveGroup(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.remove_group(id);
+                }
+            }),
+            Act::TileApps(on) => {
+                self.st.tile_apps = on;
+                self.dirty |= topic::VIEW;
+            }
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };
@@ -1072,6 +1127,24 @@ impl App {
 
     /// Change what is pinned in Start. From the first change on it has pins of its own.
     pub fn arrange(&mut self, f: impl FnOnce(&mut StartPins)) {
+        self.arrange_in(self.st.tile_group().map(|g| g.id), f);
+    }
+    /// The same in the group of tiles that is given, when Start shows tiles.
+    pub fn arrange_in(&mut self, group: Option<u32>, f: impl FnOnce(&mut StartPins)) {
+        if self.st.tiles() {
+            let Some(id) = group else { return };
+            let mut pins = self.st.cfg.bar.start_groups.as_ref().and_then(|g| g.group(id)).map(|g| g.pins.clone()).unwrap_or_default();
+            f(&mut pins);
+            self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut().and_then(|g| g.group_mut(id)) {
+                    g.pins = pins;
+                }
+            });
+            if self.st.start_folder.is_some() && self.st.start_folder().is_none() {
+                self.show_folder(None);
+            }
+            return;
+        }
         let mut pins = self.st.start_pins();
         f(&mut pins);
         self.set(|c| c.bar.start_pins = Some(pins));
@@ -1097,7 +1170,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
-            Field::FolderName => self.set_field(None),
+            Field::FolderName | Field::GroupName | Field::UrlName | Field::UrlAddress => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -1191,6 +1264,34 @@ impl App {
             Field::FolderName => {
                 if let Some(id) = self.st.start_folder().map(|f| f.id) {
                     self.arrange(|p| p.rename(id, &t));
+                }
+            }
+            Field::GroupName => {
+                if let Some(id) = self.st.rename.take() {
+                    self.set(|c| {
+                        if let Some(g) = c.bar.start_groups.as_mut() {
+                            g.rename_group(id, &t);
+                        }
+                    });
+                }
+            }
+            Field::UrlName => {
+                if let Some(id) = self.st.rename.take() {
+                    self.set(|c| {
+                        if let Some(g) = c.bar.start_groups.as_mut() {
+                            g.rename_url(id, &t);
+                        }
+                    });
+                }
+            }
+            Field::UrlAddress => {
+                if let Some(group) = self.st.rename.take() {
+                    let own = if t.contains("://") { t.clone() } else { format!("https://{t}") };
+                    self.set(|c| {
+                        if let Some(g) = c.bar.start_groups.as_mut() {
+                            g.add_url(group, "", &own);
+                        }
+                    });
                 }
             }
             Field::Name => self.set(|c| c.general.name = t),

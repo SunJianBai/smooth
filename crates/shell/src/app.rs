@@ -509,6 +509,7 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
+        st.seed_tiles();
         st.user = util::user_name();
         st.todos = store::load(&file(TODOS));
         st.own = store::load(&file(OWN));
@@ -3127,7 +3128,7 @@ impl App {
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
+            w => crate::overlay::panel_owner(&self.st, w).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
@@ -3983,6 +3984,7 @@ impl App {
     /// Apart from `set`, or the program would hold a copy of all this for every one of its callers.
     fn changed(&mut self, mut was: Config) {
         self.st.cfg.repair();
+        self.st.seed_tiles();
         let now = self.st.cfg.clone();
         if was == now {
             return;
