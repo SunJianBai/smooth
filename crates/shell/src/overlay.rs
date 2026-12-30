@@ -920,7 +920,12 @@ impl Overlay {
                             continue;
                         }
                     };
-                    if let Some(from) = source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what)) {
+                    // A menu that rests on the bar unfolds out of the island it belongs to, even when that island has only just come back.
+                    let lift = lifts(st, &p.what).then(|| panel_owner(st, &p.what)).flatten().and_then(|k| {
+                        let r = places.iter().find(|(i, _)| *i == k).map(|(_, r)| *r)?;
+                        Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(k), (r.w, r.h)) * scale })
+                    });
+                    if let Some(from) = lift.or_else(|| source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what))) {
                         note(s.unfold(&cx, Some(from)));
                         *slot = Some(s);
                         continue;
