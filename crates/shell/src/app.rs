@@ -1973,7 +1973,34 @@ impl App {
                     st.icons.borrow_mut().retain(|k, _| !other.contains(k));
                     self.dirty |= topic::ICONS;
                 }
+                let added: Vec<String> = v.iter().filter(|a| !st.apps.iter().any(|b| b.id == a.id)).map(|a| a.id.clone()).collect();
                 st.apps = v;
+                // Which apps are new to the list is what the tiles menu calls recently installed.
+                if !first {
+                    if st.cfg.tiles.known.is_empty() {
+                        let known: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
+                        self.set(|c| c.tiles.known = known);
+                    } else if !added.is_empty() {
+                        let mut known = st.cfg.tiles.known.clone();
+                        let mut recent = st.cfg.tiles.recent.clone();
+                        let mut grew = false;
+                        for id in added {
+                            if !known.contains(&id) {
+                                known.push(id.clone());
+                                recent.retain(|r| *r != id);
+                                recent.insert(0, id);
+                                grew = true;
+                            }
+                        }
+                        if grew {
+                            recent.truncate(8);
+                            self.set(|c| {
+                                c.tiles.known = known;
+                                c.tiles.recent = recent;
+                            });
+                        }
+                    }
+                }
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();

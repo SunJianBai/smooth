@@ -132,7 +132,8 @@ pub fn spread(pins: &[Pin], cols: usize) -> (Vec<Slot>, usize) {
     (out, taken.len())
 }
 
-pub const GROUP_COLS: usize = 4;
+/// How many small tiles fit in a row of a group, as wide as Start11 makes a group of the Windows 10 style.
+pub const GROUP_COLS: usize = 6;
 
 impl Groups {
     pub fn group(&self, id: u32) -> Option<&TileGroup> {

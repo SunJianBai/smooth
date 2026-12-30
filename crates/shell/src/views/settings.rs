@@ -1409,6 +1409,10 @@ fn search(l: &mut List) {
         l.pick(tr("Size of Start"), "", picks!(cfg.search.start_size, search.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
         if cfg.search.style == StartStyle::Tiles {
             l.note(tr("Tiles are arranged in the menu itself: drag them, right-click one for its size or to move it to another group, and right-click the name of a group to rename it."));
+            l.section(tr("Tiles background"));
+            l.amount(tr("Box opacity"), &format!("{}%", (cfg.tiles.box_alpha * 100.0).round() as u32), (cfg.tiles.box_alpha / smooth_core::config::TilesCfg::BOX_ALPHA_MAX).clamp(0.0, 1.0), Slide::BoxAlpha);
+            l.amount(tr("Large tile background"), &format!("{}%", (cfg.tiles.tile_alpha * 100.0).round() as u32), (cfg.tiles.tile_alpha / smooth_core::config::TilesCfg::TILE_ALPHA_MAX).clamp(0.0, 1.0), Slide::TileAlpha);
+            l.pick(tr("Box color"), tr("One colour for every group, or the colour of each group"), picks!(cfg.tiles.box_color, tiles.box_color; tr("Each group") => None, tr("Blue") => Some(0x3b82f6), tr("Green") => Some(0x22c55e), tr("Orange") => Some(0xf59e0b), tr("Red") => Some(0xef4444), tr("Purple") => Some(0xa855f7), tr("Teal") => Some(0x14b8a6), tr("Gray") => Some(0x64748b)));
         } else {
             l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
             if cfg.search.pinned {

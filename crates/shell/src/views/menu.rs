@@ -220,6 +220,27 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                     v.push(bad(g::DELETE, tr("Remove group"), Act::RemoveGroup(*id)));
                 }
             }
+            // The colour of the box, as in the settings of a group of Start11.
+            let gid = *id;
+            let paint = |hue: Option<u32>| -> Act {
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|g| g.group_mut(gid)) {
+                        g.color = hue.map(|h| 0xff000000 | (h & 0xffffff));
+                    }
+                }))
+            };
+            v.push(None);
+            v.push(i(g::BRUSH, tr("Group color"), paint(None)));
+            for (name, hue) in [("Blue", 0x3b82f6), ("Green", 0x22c55e), ("Orange", 0xf59e0b), ("Red", 0xef4444), ("Purple", 0xa855f7), ("Teal", 0x14b8a6), ("Gray", 0x64748b)] {
+                v.push(i(g::BRUSH, tr(name), paint(Some(hue))));
+            }
+            v
+        }
+        Menu::TileBlank => {
+            let mut v = vec![i(g::ADD, tr("New group"), Act::NewGroup)];
+            if let Some(g) = st.tile_group() {
+                v.push(i(g::GLOBE, tr("Web page"), Act::NewUrl(g.id)));
+            }
             v
         }
         Menu::Uninstall(id) => {

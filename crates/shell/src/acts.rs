@@ -976,6 +976,13 @@ impl App {
         self.expect();
         self.close(false);
         self.starts(&id);
+        // What was launched lately is what the tiles menu suggests.
+        let seen = id.clone();
+        self.set(|c| {
+            c.tiles.popular.retain(|x| *x != seen);
+            c.tiles.popular.insert(0, seen);
+            c.tiles.popular.truncate(8);
+        });
         let profile = self.st.profile(&id).cloned();
         util::thread("launch", move || {
             if let Some(p) = profile {

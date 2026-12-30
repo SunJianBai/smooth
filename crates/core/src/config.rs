@@ -338,6 +338,8 @@ pub struct Config {
     pub home: Home,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
+    /// The look of the groups of tiles and what the menu has learned of the apps that are used.
+    pub tiles: TilesCfg,
     pub alerts: Alerts,
     pub games: Games,
     pub feeds: Feeds,
@@ -1007,6 +1009,34 @@ pub struct WeatherCfg {
     pub air: bool,
 }
 
+/// The background of the boxes of tiles and the squares behind large tiles, and the apps the Start menu suggests or
+/// counts as new. Colours are `0xRRGGBB`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TilesCfg {
+    /// How strong the colour of a box of tiles is, up to `BOX_ALPHA_MAX`.
+    pub box_alpha: f32,
+    /// One colour for every box; `None` keeps the colour of each group.
+    pub box_color: Option<u32>,
+    /// How strong the square behind a large tile is, up to `TILE_ALPHA_MAX`.
+    pub tile_alpha: f32,
+    /// App ids, the one launched last first.
+    pub popular: Vec<String>,
+    /// Every app the list has shown so far, to tell which ones are new.
+    pub known: Vec<String>,
+    /// Apps that appeared since then, the newest first.
+    pub recent: Vec<String>,
+}
+impl TilesCfg {
+    pub const BOX_ALPHA_MAX: f32 = 0.6;
+    pub const TILE_ALPHA_MAX: f32 = 0.5;
+}
+impl Default for TilesCfg {
+    fn default() -> Self {
+        Self { box_alpha: 0.2, box_color: None, tile_alpha: 0.1, popular: vec![], known: vec![], recent: vec![] }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchCfg {
@@ -1558,6 +1588,7 @@ impl Config {
             home: section(&t, "home"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
+            tiles: section(&t, "tiles"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
@@ -1677,6 +1708,14 @@ impl Config {
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
+        self.tiles.box_alpha = if self.tiles.box_alpha.is_finite() { self.tiles.box_alpha.clamp(0.0, TilesCfg::BOX_ALPHA_MAX) } else { 0.2 };
+        self.tiles.tile_alpha = if self.tiles.tile_alpha.is_finite() { self.tiles.tile_alpha.clamp(0.0, TilesCfg::TILE_ALPHA_MAX) } else { 0.1 };
+        if let Some(col) = self.tiles.box_color {
+            self.tiles.box_color = Some(col & 0xffffff);
+        }
+        let cap = |v: &mut Vec<String>, n: usize| v.truncate(n);
+        cap(&mut self.tiles.popular, 8);
+        cap(&mut self.tiles.recent, 8);
     }
     /// The settings after somebody else changed the file. `None` while it is not whole: an editor may be halfway through, and a slip
     /// must not throw away what is in use.

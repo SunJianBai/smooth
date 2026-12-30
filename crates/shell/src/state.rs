@@ -84,6 +84,8 @@ pub enum Menu {
     StartTile(Tile),
     /// What can be done with a group of tiles.
     TileGroup(u32),
+    /// What can be done on the empty wall of tiles.
+    TileBlank,
     /// The letters all apps begin with.
     Letters,
     /// Asks first: many uninstallers do not.
@@ -236,6 +238,9 @@ pub enum Slide {
     Recent,
     Distance,
     Size,
+    /// How strong the colour of the boxes of tiles is, and of the square behind a large tile.
+    BoxAlpha,
+    TileAlpha,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
