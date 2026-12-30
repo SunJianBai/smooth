@@ -67,6 +67,28 @@ pub struct TileGroup {
     pub id: u32,
     pub name: String,
     pub pins: StartPins,
+    /// The box of tabs that this group is a page of; a group of its own has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bed: Option<u32>,
+    /// Whether this is the tab of its box that is open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
+    /// The column of the wall of boxes, counted from the left; chosen when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<u8>,
+    /// The tint of the box and its tab, as `0xAARRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl TileGroup {
+    pub fn new(id: u32, name: &str, pins: StartPins) -> Self {
+        Self { id, name: name.into(), pins, bed: None, open: false, col: None, color: None }
+    }
 }
 
 /// Where a pin is in a grid: which pin, which cell, and how many cells it takes.
@@ -119,9 +141,24 @@ impl Groups {
     pub fn group_mut(&mut self, id: u32) -> Option<&mut TileGroup> {
         self.list.iter_mut().find(|g| g.id == id)
     }
-    /// The group a drag or a folder view is about; the first one otherwise.
+    /// The group a drag or a folder view is about; the open one otherwise.
     pub fn current(&self, id: Option<u32>) -> Option<&TileGroup> {
-        id.and_then(|id| self.group(id)).or_else(|| self.list.first())
+        id.and_then(|id| self.group(id)).or_else(|| self.shown())
+    }
+    /// The group whose tab is open, or the first one.
+    pub fn shown(&self) -> Option<&TileGroup> {
+        self.list.iter().find(|g| g.open).or_else(|| self.list.first())
+    }
+    /// Open the tab of that group in its box; its neighbours close.
+    pub fn open_tab(&mut self, id: u32) {
+        let Some(bed) = self.group(id).map(|g| g.bed) else { return };
+        for g in &mut self.list {
+            if g.id == id {
+                g.open = true;
+            } else if g.bed.is_none() || (bed.is_some() && g.bed == bed) {
+                g.open = false;
+            }
+        }
     }
     pub fn folder(&self, id: u32) -> Option<&Folder> {
         self.list.iter().find_map(|g| g.pins.folder(id))
@@ -140,7 +177,7 @@ impl Groups {
             n += 1;
         }
         let id = self.fresh();
-        self.list.push(TileGroup { id, name, pins: StartPins::default() });
+        self.list.push(TileGroup::new(id, &name, StartPins::default()));
         id
     }
     pub fn rename_group(&mut self, id: u32, name: &str) {
@@ -207,7 +244,7 @@ impl Groups {
     }
     /// The first group, made of what Start had pinned before.
     pub fn seeded(pins: StartPins, name: &str) -> Self {
-        Self { list: vec![TileGroup { id: 1, name: name.into(), pins }], next: 2 }
+        Self { list: vec![TileGroup { open: true, ..TileGroup::new(1, name, pins) }], next: 2 }
     }
 }
 

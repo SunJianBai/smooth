@@ -268,6 +268,11 @@ impl App {
                 self.st.tile_apps = on;
                 self.dirty |= topic::VIEW;
             }
+            Act::TileTab(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.open_tab(id);
+                }
+            }),
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };

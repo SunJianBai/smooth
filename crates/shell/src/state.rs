@@ -313,6 +313,8 @@ pub enum Act {
     RemoveGroup(u32),
     /// Show all apps instead of the groups of tiles, or the groups again.
     TileApps(bool),
+    /// Open the tab of that group in the box of tabs it belongs to.
+    TileTab(u32),
     Ungroup(u32),
     /// Put an app into a folder, or into a new one together with another.
     Group(String, Tile),

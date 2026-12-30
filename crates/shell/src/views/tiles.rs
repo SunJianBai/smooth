@@ -1,11 +1,13 @@
-//! Start with tiles in groups, as the Start menu of Windows 10 had them: a narrow column of places on the left, the
-//! groups of tiles on the right. Tiles are dragged inside their group; a group is named, moved and filled from its heading.
+//! Start with tiles in groups, as the Start menu of Windows 10 had them: a narrow column of places on the left, and on
+//! the right a wall of boxes. A box either holds one group or is a set of tabs, one page per group, with the tabs as
+//! coloured chips above it. Boxes stand in columns the way Start11 lays them out; tiles are dragged inside their group.
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::applist::{self, Row};
+use smooth_core::color::{rgb, Color};
 use smooth_core::config::StartAt;
 use smooth_core::i18n::tr;
-use smooth_core::start::{self, Pin, Slot, Target, Tile, TileGroup};
+use smooth_core::start::{self, Groups, Pin, Slot, Target, Tile, TileGroup};
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
@@ -14,10 +16,15 @@ const GAP: f32 = 14.0;
 /// The column of places and the user.
 const LEFT: f32 = 196.0;
 /// A small tile; a large one takes two by two.
-pub const CELL: f32 = 74.0;
+pub const CELL: f32 = 68.0;
 const CELL_GAP: f32 = 6.0;
-const HEAD: f32 = 32.0;
-const GROUP_GAP: f32 = 20.0;
+/// The space between the edge of a box and its tiles.
+const BOX_PAD: f32 = 10.0;
+const BOX_R: f32 = 16.0;
+/// The row of tabs or the name of a box above it.
+const TAB_H: f32 = 32.0;
+const BOX_GAP: f32 = 14.0;
+const COL_GAP: f32 = 18.0;
 /// The power button and the settings at the bottom of the column.
 const FOOT: f32 = 40.0;
 const ROW_H: f32 = 40.0;
@@ -31,23 +38,86 @@ pub fn cols() -> usize {
 fn grid_w() -> f32 {
     cols() as f32 * CELL + (cols() - 1) as f32 * CELL_GAP
 }
+fn box_w() -> f32 {
+    grid_w() + 2.0 * BOX_PAD
+}
 /// The rect of a tile in the grid of its group, counted in cells.
 fn cell_rect(s: &Slot) -> Rect {
     rect(s.col as f32 * (CELL + CELL_GAP), s.row as f32 * (CELL + CELL_GAP), s.w as f32 * CELL + (s.w - 1) as f32 * CELL_GAP, s.h as f32 * CELL + (s.h - 1) as f32 * CELL_GAP)
 }
-fn grid_height(g: &TileGroup) -> f32 {
-    let (_, rows) = start::spread(&g.pins.0, cols());
-    let rows = rows.max(1);
-    rows as f32 * CELL + (rows - 1) as f32 * CELL_GAP
+
+/// One box of the wall: a single group, or the groups that share it as tabs.
+struct Bed<'a> {
+    bed: Option<u32>,
+    col: Option<u8>,
+    color: Option<u32>,
+    tabs: Vec<&'a TileGroup>,
 }
-/// How high the groups are, all of them.
-pub fn height(st: &State) -> f32 {
-    if st.tile_apps {
-        return rows(st).iter().map(|r| if matches!(r, Row::Letter(_)) { LETTER_H } else { ROW_H }).sum();
+
+impl<'a> Bed<'a> {
+    fn active(&self) -> &'a TileGroup {
+        self.tabs.iter().find(|g| g.open).copied().unwrap_or(self.tabs[0])
     }
-    let Some(groups) = st.cfg.bar.start_groups.as_ref() else { return 300.0 };
-    groups.list.iter().map(|g| HEAD + grid_height(g) + GROUP_GAP).sum::<f32>()
+    fn tint(&self) -> Option<(Color, f32)> {
+        self.color.map(|v| (rgb(v & 0xffffff), ((((v >> 24) & 0xff) as f32) / 255.0).clamp(0.12, 0.6)))
+    }
+    fn height(&self) -> f32 {
+        let (_, rows) = start::spread(&self.active().pins.0, cols());
+        let rows = rows.max(1) as f32;
+        TAB_H + 2.0 * BOX_PAD + rows * CELL + (rows - 1.0) * CELL_GAP
+    }
 }
+
+/// The boxes in the order they stand, the tabs of one box kept together.
+fn beds(groups: &Groups) -> Vec<Bed<'_>> {
+    let mut out: Vec<Bed> = vec![];
+    for g in &groups.list {
+        if let Some(b) = g.bed {
+            if let Some(found) = out.iter_mut().find(|x| x.bed == Some(b)) {
+                found.tabs.push(g);
+                continue;
+            }
+            out.push(Bed { bed: Some(b), col: g.col, color: g.color, tabs: vec![g] });
+        } else {
+            out.push(Bed { bed: None, col: g.col, color: g.color, tabs: vec![g] });
+        }
+    }
+    out
+}
+
+fn col_count(beds: &[Bed]) -> usize {
+    let most = beds.iter().filter_map(|b| b.col).map(|c| c as usize + 1).max().unwrap_or(0);
+    most.clamp(2, 3)
+}
+
+/// Which box stands in which column, in the order of each column. Boxes without a column of their own go to the
+/// shortest column, the way a new one is put down where there is room.
+fn layout(beds: &[Bed]) -> (usize, Vec<Vec<usize>>, Vec<f32>) {
+    let n = col_count(beds);
+    let mut cols: Vec<Vec<usize>> = vec![vec![]; n];
+    let mut heights = vec![0.0f32; n];
+    let mut loose = vec![];
+    for (i, b) in beds.iter().enumerate() {
+        match b.col {
+            Some(c) if (c as usize) < n => {
+                cols[c as usize].push(i);
+                heights[c as usize] += b.height() + BOX_GAP;
+            }
+            _ => loose.push(i),
+        }
+    }
+    for i in loose {
+        let c = (0..n).min_by(|a, b| heights[*a].total_cmp(&heights[*b])).unwrap_or(0);
+        cols[c].push(i);
+        heights[c] += beds[i].height() + BOX_GAP;
+    }
+    (n, cols, heights)
+}
+
+fn wall_w(n: usize) -> f32 {
+    n as f32 * box_w() + (n - 1) as f32 * COL_GAP
+}
+
 fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
     let mut v: Vec<_> = st.apps.iter().filter(|a| !st.cfg.search.hidden.contains(&a.id)).collect();
     v.sort_by(|a, b| st.app_name(&a.id).to_lowercase().cmp(&st.app_name(&b.id).to_lowercase()));
@@ -59,10 +129,22 @@ fn rows(st: &State) -> Vec<Row> {
     applist::rows(&apps, &st.open_folders)
 }
 
+/// How high the wall of boxes is.
+pub fn height(st: &State) -> f32 {
+    if st.tile_apps {
+        return rows(st).iter().map(|r| if matches!(r, Row::Letter(_)) { LETTER_H } else { ROW_H }).sum();
+    }
+    let Some(groups) = st.cfg.bar.start_groups.as_ref() else { return 300.0 };
+    let bs = beds(groups);
+    let (_, _, heights) = layout(&bs);
+    heights.into_iter().fold(0.0, f32::max).max(LEAST)
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let w = 2.0 * PAD + LEFT + GAP + grid_w();
+    let n = st.cfg.bar.start_groups.as_ref().map(|g| col_count(&beds(g))).unwrap_or(2);
+    let w = 2.0 * PAD + LEFT + GAP + wall_w(n);
     let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
-    (w.min(ctx.w - 24.0), (PAD + FIELD + GAP + height(st).max(LEAST) + PAD).min(room))
+    (w.min(ctx.w - 24.0), (PAD + FIELD + GAP + height(st) + PAD).min(room))
 }
 
 /// The left column: the way to all apps and to what is new, and at the bottom the user, the places and the power button.
@@ -116,54 +198,77 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(GAP);
     column(ui, a.cut_left(LEFT));
     a.cut_left(GAP);
-    ui.out.body = Some((a, height(st)));
+    let wall = height(st);
+    ui.out.body = Some((a, wall));
 }
 
-/// The groups, or the list of all apps: what the body of the panel shows.
+/// The wall of boxes, or the list of all apps: what the body of the panel shows.
 pub fn body(ui: &mut Ui) {
     if ui.st.tile_apps {
         return list(ui, ui.p.area());
     }
     let Some(groups) = ui.st.cfg.bar.start_groups.as_ref().cloned() else { return };
-    let mut a = ui.p.area();
-    if groups.list.is_empty() {
+    let bs = beds(&groups);
+    if bs.is_empty() {
+        let mut a = ui.p.area();
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(CELL).inset(6.0, 0.0), 13.0, 400, ui.c.faint);
+        return;
     }
-    for (n, g) in groups.list.iter().enumerate() {
-        group(ui, &mut a, g, n == 0, n + 1 == groups.list.len());
-        a.cut_top(GROUP_GAP);
+    let (n, columns, _) = layout(&bs);
+    let mut a = ui.p.area();
+    let top = a.y;
+    let mut x = a.x;
+    for column in columns.iter().take(n) {
+        let mut y = top;
+        for &i in column {
+            let b = &bs[i];
+            let h = b.height();
+            draw_bed(ui, rect(x, y, box_w(), h), b, &groups);
+            y += h + BOX_GAP;
+        }
+        x += box_w() + COL_GAP;
     }
+    a.cut_top(0.0);
 }
 
-/// One group: its heading with the means to move it, and the grid of its tiles.
-fn group(ui: &mut Ui, a: &mut Rect, g: &TileGroup, first: bool, last: bool) {
-    let (st, c) = (ui.st, ui.c);
-    let mut head = a.cut_top(HEAD);
-    let mut tools = head.cut_right(78.0);
-    head.cut_right(4.0);
-    for (on, glyph, tip, act) in [
-        (!first, g::LEFT, tr("Move group left"), Act::MoveGroup(g.id, -1)),
-        (!last, g::RIGHT, tr("Move group right"), Act::MoveGroup(g.id, 1)),
-        (true, g::MORE, tr("More"), Act::Open(What::Menu(Menu::TileGroup(g.id)))),
-    ] {
-        let b = tools.cut_left(26.0);
-        ui.icon_button(b.center(20.0, 20.0), glyph, tip, if on { act } else { Act::None }).tip = on.then(|| tip.into());
-    }
-    if st.rename == Some(g.id) && st.field == Some(Field::GroupName) {
-        ui.field(head.inset(0.0, 1.0), Field::GroupName, tr("Group name"), None, 14.0);
+/// A box: the chips of its tabs (or its name), and inside the tiles of the tab that is open.
+fn draw_bed(ui: &mut Ui, r: Rect, b: &Bed, groups: &Groups) {
+    let (c, active) = (ui.c, b.active());
+    let head = rect(r.x, r.y, r.w, TAB_H);
+    if b.tabs.len() > 1 {
+        let mut x = r.x;
+        for tab in &b.tabs {
+            let w = ui.p.measure(&tab.name, 12.5, 600) + 24.0;
+            let chip = rect(x, head.y + 3.0, w, TAB_H - 6.0);
+            let on = tab.id == active.id;
+            let fill = match tab.color.map(|v| rgb(v & 0xffffff)) {
+                Some(col) if on => col.mix(Color::WHITE, 0.25).alpha(0.92),
+                Some(col) => col.alpha(0.5),
+                None if on => c.accent.alpha(0.9),
+                None => c.track,
+            };
+            ui.p.fill(chip, 8.0, fill);
+            ui.center(&tab.name, chip, 12.5, if on { 600 } else { 500 }, Color::WHITE.alpha(if on { 1.0 } else { 0.82 }));
+            let s = ui.spot(chip, &tab.name, 10.0, Act::TileTab(tab.id));
+            s.role = Role::Radio(on);
+            s.tip = Some(tab.name.clone());
+            x += w + 4.0;
+        }
     } else {
-        let width = (ui.p.measure(&g.name, 13.0, 600) + 24.0).clamp(60.0, head.w);
-        let title = head.center(width, head.h);
-        let s = ui.spot(title.inset(-4.0, 0.0), &g.name, 10.0, Act::EditGroup(g.id));
-        s.alt = Act::Open(What::Menu(Menu::TileGroup(g.id)));
-        s.tip = Some(tr("Rename").into());
-        ui.text(&g.name, title.inset(6.0, 0.0), 13.0, 600, c.text);
+        ui.text(&active.name, rect(head.x + 4.0, head.y, head.w - 8.0, head.h - 2.0), 13.0, 600, c.text);
     }
-    grid(ui, a, g, None);
+    let body = rect(r.x, r.y + TAB_H, r.w, r.h - TAB_H);
+    let fill = match b.tint() {
+        Some((col, alpha)) => col.alpha(alpha),
+        None => c.card,
+    };
+    ui.p.fill(body, BOX_R, fill);
+    let mut inner = rect(body.x + BOX_PAD, body.y + BOX_PAD, grid_w(), body.h - 2.0 * BOX_PAD);
+    grid(ui, &mut inner, active, None, groups);
 }
 
 /// The tiles of a group in their cells. The held one leaves its place, and the place it would go to is marked.
-fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>) {
+fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>, groups: &Groups) {
     let st = ui.st;
     let pins: Vec<Pin> = match folder {
         Some(id) => g.pins.folder(id).map(|f| f.apps.iter().cloned().map(Pin::App).collect()).unwrap_or_default(),
@@ -188,18 +293,18 @@ fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>) {
             continue;
         }
         let Some(pin) = pins.get(s.pin) else { continue };
-        paint(ui, r, pin);
+        paint(ui, r, pin, groups);
     }
     if let Some(d) = drag {
         match d.target {
             Target::Insert => {
                 if let Some(r) = ui.out.pin_cells.get(d.gap) {
-                    ui.chosen(r.inset(3.0, 3.0), 12.0, 0.14);
+                    ui.chosen(r.inset(3.0, 3.0), 10.0, 0.14);
                 }
             }
             Target::Group(i) | Target::Wait(i) => {
                 if let Some(r) = ui.out.pin_cells.get(i) {
-                    ui.p.stroke(r.inset(2.0, 2.0), 12.0, 2.0, ui.c.accent);
+                    ui.p.stroke(r.inset(2.0, 2.0), 10.0, 2.0, ui.c.accent);
                 }
             }
             _ => {}
@@ -208,11 +313,10 @@ fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>) {
     a.cut_top(at.h);
 }
 
-fn paint(ui: &mut Ui, r: Rect, pin: &Pin) {
+/// A tile as Start11 draws it: a small one is its icon and its name, a large one stands on a faint square of its own.
+fn paint(ui: &mut Ui, r: Rect, pin: &Pin, groups: &Groups) {
     let st = ui.st;
     let large = pin.large();
-    ui.plate(r, 12.0, ui.c.card);
-    let q = r.inset(6.0, 5.0);
     let tile = match pin {
         Pin::App(id) | Pin::Large { app: id } => Tile::App(id.clone()),
         Pin::Folder(f) => Tile::Folder(f.id),
@@ -231,22 +335,27 @@ fn paint(ui: &mut Ui, r: Rect, pin: &Pin) {
     };
     let s = ui.spot(r, &label, 16.0, Act::StartTile(tile));
     s.alt = alt;
-    let icon = if large { q.center(q.w.min(q.h) * 0.40, q.w.min(q.h) * 0.40).offset(0.0, -12.0) } else { q.center(40.0, 40.0).offset(0.0, -5.0) };
+    if large {
+        ui.p.fill(r.inset(1.0, 1.0), 10.0, Color::WHITE.alpha(if st.pal.dark { 0.09 } else { 0.35 }));
+    }
+    let size = if large { 46.0 } else { 34.0 };
+    let icon = rect(r.x + (r.w - size) / 2.0, r.y + (if large { r.h * 0.42 } else { r.h * 0.40 }) - size / 2.0, size, size);
     match pin {
         Pin::App(id) => ui.picture(&IconRef::App(id.clone()), icon),
         Pin::Large { app } => ui.picture(&IconRef::App(app.clone()), icon),
         Pin::Folder(f) => {
-            if let Some(f) = st.start_folder_of(f.id) {
+            if let Some(f) = groups.folder(f.id).or_else(|| st.start_folder_of(f.id)) {
                 super::start::folder_icon(ui, icon, f.apps.iter().map(String::as_str));
             }
         }
         Pin::Url(_) => super::start::url_icon(ui, icon),
     }
-    let name = if large { rect(r.x + 10.0, r.bottom() - 26.0, r.w - 20.0, 18.0) } else { rect(r.x + 4.0, r.bottom() - 22.0, r.w - 8.0, 18.0) };
     if large {
+        let name = rect(r.x + 10.0, r.bottom() - 25.0, r.w - 20.0, 18.0);
         ui.text(&label, name, 12.5, 600, ui.c.text);
     } else {
-        ui.center(&label, name, 11.5, 400, ui.c.text);
+        let name = rect(r.x + 2.0, r.bottom() - 17.0, r.w - 4.0, 15.0);
+        ui.center(&label, name, 10.5, 400, ui.c.text.alpha(0.92));
     }
 }
 
@@ -281,7 +390,7 @@ pub fn folder_body(ui: &mut Ui) {
     let Some(groups) = ui.st.cfg.bar.start_groups.as_ref() else { return };
     let Some(g) = groups.list.iter().find(|g| g.pins.folder(f.id).is_some()) else { return };
     let mut a = ui.p.area();
-    grid(ui, &mut a, g, Some(f.id));
+    grid(ui, &mut a, g, Some(f.id), groups);
 }
 
 /// All apps below one another, with their letters, as in the Start panel.
