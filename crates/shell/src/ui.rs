@@ -277,6 +277,29 @@ pub struct Out {
     pub tile_tabs: Vec<TileTab>,
 }
 impl Out {
+    /// Add what another view painted in a part of the same page, `(dx, dy)` from its corner.
+    pub fn add(&mut self, mut o: Out, (dx, dy): (f32, f32)) {
+        if dx != 0.0 || dy != 0.0 {
+            let move_r = |r: &mut Rect| *r = rect(r.x + dx, r.y + dy, r.w, r.h);
+            o.spots.iter_mut().for_each(|s| move_r(&mut s.r));
+            o.sprites.iter_mut().for_each(|s| move_r(&mut s.r));
+            o.thumbs.iter_mut().for_each(|t| move_r(&mut t.1));
+            o.edits.iter_mut().for_each(|e| move_r(&mut e.1));
+            o.pin_cells.iter_mut().chain(&mut o.leaves).chain(&mut o.caret).chain(&mut o.centre).for_each(move_r);
+            o.tile_beds.iter_mut().for_each(|b| {
+                move_r(&mut b.frame);
+                b.cells.iter_mut().for_each(move_r);
+            });
+            o.tile_tabs.iter_mut().for_each(|t| move_r(&mut t.chip));
+        }
+        self.spots.append(&mut o.spots);
+        self.sprites.append(&mut o.sprites);
+        self.pin_cells.append(&mut o.pin_cells);
+        self.thumbs.append(&mut o.thumbs);
+        self.edits.append(&mut o.edits);
+        self.tile_beds.append(&mut o.tile_beds);
+        self.tile_tabs.append(&mut o.tile_tabs);
+    }
     /// The same on a page of width `w` that is laid out from right to left.
     fn mirror(&mut self, w: f32) {
         let flip = |r: &mut Rect| *r = r.mirror(w);

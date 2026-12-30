@@ -270,6 +270,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
         What::Calendar => home::month(ui),
+        What::Start if crate::overlay::lifts(ui.st, w) => lifted_start(ui),
         What::Start if tiled(ui.st) => tiles::draw(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) if ui.st.tiles() => tiles::folder(ui),
@@ -294,6 +295,40 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
     }
+}
+
+/// Start when its island grows out of the bar: the menu takes the upper part, and the dock stays at its foot.
+fn lifted_start(ui: &mut Ui) {
+    let area = ui.p.area();
+    let strip = bar::PILL_H;
+    let (st, ctx) = (ui.st, ui.ctx);
+    let h = (area.h - strip).max(0.0);
+    let tiled = tiled(st);
+    let mut top = crate::ui::Out::default();
+    ui.p.inner(smooth_core::rect(0.0, 0.0, area.w, h), |p| {
+        let mut u = Ui::new(p, st, ctx);
+        if tiled {
+            tiles::draw(&mut u);
+        } else {
+            start::draw(&mut u);
+        }
+        top = u.done();
+    });
+    let sh = ui.p.shared();
+    let mut temp = ctx;
+    let places = crate::layout::islands(st, &sh, &mut temp, None);
+    if let Some(d) = places.iter().find(|(i, _)| *i == smooth_core::config::Island::Apps).map(|(_, r)| *r) {
+        let margin = crate::layout::MARGIN;
+        let panel_x = (d.x + d.w / 2.0 - area.w / 2.0).round().clamp(margin, (ctx.w - margin - area.w).max(margin));
+        let mut foot = crate::ui::Out::default();
+        ui.p.inner(smooth_core::rect(d.x - panel_x, h, d.w, strip), |p| {
+            let mut u = Ui::new(p, st, ctx);
+            bar::draw(&mut u, smooth_core::config::Island::Apps);
+            foot = u.done();
+        });
+        top.add(foot, (0.0, h));
+    }
+    ui.out = top;
 }
 
 pub use bar::singing;

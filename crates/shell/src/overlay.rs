@@ -103,9 +103,21 @@ pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, gro
     layout::islands(st, sh, ctx, grown)
 }
 
+/// How large a panel drawn for `w` is. Start that grows out of its island carries the strip of the bar at its foot, where
+/// the dock stays in sight.
+fn panel_size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
+    let (x, y) = views::size(st, sh, ctx, w);
+    if lifts(st, w) {
+        let strip = views::bar::PILL_H;
+        let room = (ctx.h - st.cfg.bar.distance - strip - crate::layout::MARGIN).max(24.0);
+        return (x, y.min(room) + strip);
+    }
+    (x, y)
+}
+
 /// Where something goes that is open. `apps`: their island, if its icons get larger under the pointer.
 pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>) -> Rect {
-    let s = views::size(st, sh, ctx, &p.what);
+    let s = panel_size(st, sh, ctx, &p.what);
     match &p.what {
         What::Settings(_) => layout::aside(ctx, s, st.settings_at).0,
         What::Switcher if st.cfg.switcher.place == SwitcherAt::Bar => {
@@ -664,7 +676,7 @@ impl Overlay {
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
         // On a screen where its island is left out, a panel floats.
         let owner = |w: &What| grows_from(st, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
-        let mut grown = panel.as_ref().filter(|p| !lifts(st, &p.what)).and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let mut grown = panel.as_ref().and_then(|p| Some((owner(&p.what)?, panel_size(st, &sh, self.ctx, &p.what))));
         let edge = self.edge;
         let locked = st.cfg.bar.lock_apps && !edge.upright() && self.side != Side::Compact;
         let mut places = arrange(st, &sh, &mut self.ctx, panel.as_ref(), if locked { None } else { grown });
@@ -719,7 +731,7 @@ impl Overlay {
         // Beside an upright bar a panel comes out of its island and goes back into it.
         let (side, scale) = (self.side, self.scale);
         let source = |w: &What, bar: &[(Island, Surface)]| {
-            let i = panel_owner(st, w).filter(|i| (edge.upright() || lifts(st, w)) && (*w != What::Start || *i == Island::Apps) && side.shows(*i))?;
+            let i = panel_owner(st, w).filter(|i| edge.upright() && (*w != What::Start || *i == Island::Apps) && side.shows(*i))?;
             let r = bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)?;
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
@@ -758,10 +770,15 @@ impl Overlay {
                         let painted = s.update(&cx, &what, *r, dirty, spring);
                         if opens || held {
                             s.glass.lift((0.0, 0.0), motion.feedback())?;
-                            // Panels lie above the other islands.
+                            // Panels lie above the other islands. Start that grows out of its dock lies under them: the
+                            // dock and the rest of the bar stay in sight on its foot.
                             if let Some((_, c)) = self.carriers.iter().find(|c| c.0 == *i) {
                                 self.bars.Children()?.Remove(&c.visual)?;
-                                self.bars.Children()?.InsertAtTop(&c.visual)?;
+                                if what == What::Start && lifts(st, &what) {
+                                    self.bars.Children()?.InsertAtBottom(&c.visual)?;
+                                } else {
+                                    self.bars.Children()?.InsertAtTop(&c.visual)?;
+                                }
                             }
                         }
                         if *i == Island::Apps {
@@ -920,12 +937,7 @@ impl Overlay {
                             continue;
                         }
                     };
-                    // A menu that rests on the bar unfolds out of the island it belongs to, even when that island has only just come back.
-                    let lift = lifts(st, &p.what).then(|| panel_owner(st, &p.what)).flatten().and_then(|k| {
-                        let r = places.iter().find(|(i, _)| *i == k).map(|(_, r)| *r)?;
-                        Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(k), (r.w, r.h)) * scale })
-                    });
-                    if let Some(from) = lift.or_else(|| source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what))) {
+                    if let Some(from) = source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what)) {
                         note(s.unfold(&cx, Some(from)));
                         *slot = Some(s);
                         continue;
@@ -1276,9 +1288,12 @@ impl Overlay {
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Note];
-        // An open panel covers its neighbours.
-        let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
-        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
+        // An open panel covers its neighbours, except Start grown out of its dock: the bar stays on top of its foot.
+        let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| {
+            !matches!(b.1.what, What::Island(_)) && !(b.1.what == What::Start && lifts(st, &b.1.what))
+        });
+        let foot: Vec<_> = self.bar.iter().filter(|b| self.side.shows(b.0) && b.1.what == What::Start && lifts(st, &b.1.what)).collect();
+        slots.extend(open.into_iter().chain(rest).chain(foot).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
             let below = || {
@@ -1826,7 +1841,7 @@ mod tests {
                 // Over the button, as far from the middle of the screen as the button is, and never off the screen.
                 assert!((r.cx() - (x + 20.)).abs() < r.w, "{edge:?} {x}: {r:?}");
                 assert!(r.x >= 0. && r.right() <= ctx.w, "{edge:?} {x}: {r:?}");
-                assert!(if edge == Edge::Bottom { r.bottom() < ctx.h - views::bar::H } else { r.y > views::bar::H });
+                assert!(if edge == Edge::Bottom { (r.bottom() - (ctx.h - st.cfg.bar.distance)).abs() < 0.5 } else { r.y >= st.cfg.bar.distance - 0.5 });
             }
         }
         // In the middle of the screen it does not follow the button.

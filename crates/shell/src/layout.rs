@@ -95,18 +95,27 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
     }
     if let Some((i, s)) = grown {
-        // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
-        let hold = match bar.zone(i) {
-            Some(Zone::Left) => 0.0,
-            Some(Zone::Right) => 1.0,
-            _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
-            _ => match at(i).cmp(&at(Island::Pill)) {
-                Ordering::Less => 1.0,
-                Ordering::Equal => 0.5,
-                Ordering::Greater => 0.0,
-            },
-        };
-        placed = grow(&placed, i, s.0, hold, width, GAP, margin);
+        if i == Island::Apps && crate::overlay::lifts(st, &What::Start) && !edge.upright() {
+            // The apps island itself grows into Start, while the dock stays in sight at its foot: nothing else moves.
+            if let Some(p) = placed.iter_mut().find(|p| p.kind == Island::Apps) {
+                let last = (width - margin - s.0).max(margin);
+                p.x = (p.x + (p.w - s.0) / 2.0).round().clamp(margin, last);
+                p.w = s.0;
+            }
+        } else {
+            // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
+            let hold = match bar.zone(i) {
+                Some(Zone::Left) => 0.0,
+                Some(Zone::Right) => 1.0,
+                _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
+                _ => match at(i).cmp(&at(Island::Pill)) {
+                    Ordering::Less => 1.0,
+                    Ordering::Equal => 0.5,
+                    Ordering::Greater => 0.0,
+                },
+            };
+            placed = grow(&placed, i, s.0, hold, width, GAP, margin);
+        }
     }
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
@@ -331,10 +340,10 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
 }
 
-/// A panel of that size that rests on the bar, centred on `from` and kept on the screen. Like a popover, but flush with the
-/// edge of the bar instead of leaving room for magnified icons.
+/// A panel of that size that grows out of the bar at the bottom of the screen and rests on the edge, centred on `from`
+/// and kept on the screen. Its height includes the strip of the bar, where the dock stays visible.
 pub fn docked(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
-    let (edge, inset) = (st.cfg.bar.edge, st.cfg.bar.distance + bar::PILL_H);
+    let (edge, inset) = (st.cfg.bar.edge, st.cfg.bar.distance);
     let ((width, height), (len, deep)) = (edge.turn((ctx.w, ctx.h)), edge.turn(size));
     let len = len.min((width - 2.0 * MARGIN).max(1.0));
     let deep = deep.min((height - inset - MARGIN).max(1.0));
