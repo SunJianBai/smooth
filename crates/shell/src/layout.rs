@@ -622,6 +622,18 @@ mod tests {
         }
     }
     #[test]
+    fn desktop_middle_differs_from_the_legacy_corner() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920., 1080.);
+        for z in [Zone::Middle, Zone::Right, Zone::Middle] {
+            st.cfg.bar.put(Island::ShowDesktop, Some(z));
+            st.cfg.repair();
+            st.cfg = smooth_core::config::Config::parse(&st.cfg.text().unwrap());
+            let r = islands(&st, &sh, &mut ctx, None).into_iter().find(|(i, _)| *i == Island::ShowDesktop).unwrap().1;
+            assert_eq!(r.right() > ctx.w - 50., z == Zone::Right);
+        }
+    }
+    #[test]
     fn desktop_position_slider_moves_smoothly_to_the_corner() {
         use Island::*;
         let sh = shared();

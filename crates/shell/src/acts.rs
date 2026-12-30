@@ -751,6 +751,13 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::NoteOptions(id) => {
+                self.st.tab = Tab::Notes;
+                self.st.finish_toast(id);
+                self.open(What::Home, Some(at.monitor), None);
+                self.dirty |= topic::VIEW | topic::NOTES;
+            }
+            Act::NoteAction(id, i) => self.send_action(id, i),
             Act::NoteOpen(id) => {
                 let note = self.st.note(id).cloned();
                 let origin = self.st.toast.as_ref().filter(|t| t.note.id == id).and_then(|t| t.source);
@@ -760,7 +767,7 @@ impl App {
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
                     Some(notify::Note { click: Some(Click::Open(l)), .. }) => self.act(Act::Url(l), at),
-                    Some(notify::Note { click: Some(Click::Tell(words)), aumid, app, .. }) if !aumid.is_empty() => self.hand_over(aumid, &app, words),
+                    Some(notify::Note { click: Some(c @ Click::Tell(_)), aumid, app, .. }) if !aumid.is_empty() => self.hand_over(aumid, &app, c),
                     Some(n) if n.tray.as_ref().is_some_and(tray::balloon_clicked) => {
                         // Not every program listens. Then its window has to do.
                         let front = wins::foreground();
@@ -771,6 +778,7 @@ impl App {
                         }
                     }
                     Some(n) if self.show_sender(&n, origin, at) => {}
+                    Some(notify::Note { click: Some(c), aumid, app, .. }) if !aumid.is_empty() => self.hand_over(aumid, &app, c),
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                     _ => {}
                 }
@@ -1118,6 +1126,28 @@ impl App {
     fn app(&mut self, id: &str, monitor: isize) {
         let w = self.windows_of(id, monitor);
         if w.is_empty() {
+            let wechat = |s: &str| crate::app::im::messenger(&util::file_stem(s)) == Some("微信");
+            if wechat(id) || self.st.app(id).is_some_and(|a| wechat(&a.target) || wechat(&a.name)) || self.st.shortcuts.iter().any(|s| s.id == id && (wechat(&s.program) || wechat(&s.file))) {
+                if let Some(h) = self.windows_behind(id).into_iter().find(|h| wins::visible(*h)) {
+                    return self.bring(id, Some(h));
+                }
+                if let Some(icon) = self
+                    .st
+                    .tray
+                    .iter()
+                    .filter(|i| {
+                        let pid = tray::owner_pid(i);
+                        pid != 0 && util::process_path(pid).map_or_else(|| wechat(&i.exe), |p| wechat(&p))
+                    })
+                    .max_by_key(|i| i.available())
+                    .cloned()
+                {
+                    self.close(false);
+                    let (x, y) = self.pointer();
+                    tray::click(&icon, tray::Click::Open, x, y, windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
+                    return;
+                }
+            }
             let own = self.st.cfg.bar.by_tray.iter().any(|x| x == id);
             let icon = self.st.blinking.get(id).cloned().or_else(|| own.then(|| self.icon_behind(id)).flatten());
             return match icon {
@@ -1151,7 +1181,7 @@ impl App {
         }
     }
     /// A click on a notification whose program finds the right place by itself, and comes to the front there.
-    fn hand_over(&mut self, aumid: String, app: &str, words: String) {
+    fn hand_over(&mut self, aumid: String, app: &str, click: Click) {
         let id = self.st.sender_of(&aumid, app);
         let front = wins::foreground();
         self.expect();
@@ -1163,7 +1193,7 @@ impl App {
         }
         let link = self.link.clone();
         util::thread("click", move || {
-            if !notify::clicked(&aumid, &words) {
+            if !notify::clicked(&aumid, &click) {
                 link.send(crate::jobs::Msg::Unheard(id));
             }
         });
@@ -1310,7 +1340,30 @@ impl App {
             true
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    fn send_action(&mut self, id: u32, i: usize) {
+        let Some(n) = self.st.notes.iter().find(|n| n.id == id) else { return };
+        let Some(button) = n.actions.get(i).cloned() else { return };
+        if self.run.hands_off || self.st.sending.contains(&id) {
+            return;
+        }
+        let sender = n.aumid.clone();
+        let field = Field::Reply(id, i);
+        let text = self.st.draft(field).to_owned();
+        if button.input.is_some() && text.trim().is_empty() {
+            self.set_field(Some(field));
+            return;
+        }
+        self.st.sending.insert(id);
+        let link = self.link.clone();
+        util::thread("notification-action", move || {
+            link.send(crate::jobs::Msg::NoteSent(id, notify::invoke(&sender, &button, &text)));
+        });
+    }
+    pub fn dismiss(&mut self, id: u32) {
+        if matches!(self.st.field,Some(Field::Reply(n,_)) if n==id) {
+            self.set_field(None);
+        }
+        self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(n,_) if *n==id));
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
         if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
@@ -1420,6 +1473,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::Reply(id, i) => self.send_action(id, i),
             Field::FolderName | Field::GroupName | Field::UrlName | Field::UrlAddress | Field::TileName | Field::GroupFilter | Field::ColorHex => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

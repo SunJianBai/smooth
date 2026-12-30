@@ -89,5 +89,10 @@ jobs:
             out/Smooth-U*.exe
             out/Smooth-U*.zip
       - run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release download "$TAG" -p SHA256SUMS.txt -D previous
+            awk '!seen[$2]++' out/SHA256SUMS.txt previous/SHA256SUMS.txt > SHA256SUMS.txt
+            gh release upload "$TAG" out/update.json out/Smooth-U*.exe out/Smooth-U*.zip out/LICENSE SHA256SUMS.txt --clobber
+            exit 0
+          fi
           gh release create "$TAG" out/update.json out/Smooth-U*.exe out/Smooth-U*.zip out/LICENSE out/SHA256SUMS.txt --verify-tag --title "Smooth U ${TAG#v}" --notes-file out/notes.md

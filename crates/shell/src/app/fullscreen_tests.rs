@@ -328,6 +328,16 @@ fn interaction_regression() -> Result<()> {
     }
     let mut app = App::new(Run { logon: true, hands_off: true, screens: 1 })?;
 
+    let old = (app.screens[0].side, app.st.cfg.status.seconds, app.st.cfg.compact.time);
+    app.screens[0].side = Side::Compact;
+    app.st.cfg.status.seconds = true;
+    app.st.cfg.compact.time = true;
+    app.demand();
+    assert!(app.waiting(Tick::Clock));
+    app.st.cfg.compact.time = false;
+    app.demand();
+    assert!(!app.waiting(Tick::Clock));
+    (app.screens[0].side, app.st.cfg.status.seconds, app.st.cfg.compact.time) = old;
     // A player without its own thumbnail must keep a resolved local cover across progress ticks.
     let mut track = crate::state::tests::track("cloudmusic.exe", true);
     app.track(Some(track.clone()));

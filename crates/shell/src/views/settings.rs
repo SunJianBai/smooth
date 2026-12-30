@@ -1051,7 +1051,11 @@ fn islands(l: &mut List) {
         false => [tr("Left"), tr("Right")],
     };
     for i in Island::ALL.iter().copied() {
-        let now = cfg.bar.zone(i);
+        let now = if i == Island::ShowDesktop && cfg.bar.left.is_empty() && cfg.bar.right.is_empty() && cfg.bar.positions.is_empty() && cfg.bar.order.last() == Some(&i) && !cfg.bar.edge.upright() {
+            Some(Zone::Right)
+        } else {
+            cfg.bar.zone(i)
+        };
         let places = [(tr("Off"), None), (ends[0], Some(Zone::Left)), (tr("Middle"), Some(Zone::Middle)), (ends[1], Some(Zone::Right))];
         // The tray is there as soon as something is pinned to it.
         let places = places.iter().filter(|p| p.1.is_some() || !i.fixed() && i != Island::Tray);

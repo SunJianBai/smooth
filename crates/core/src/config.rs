@@ -685,11 +685,17 @@ impl Bar {
     /// Show an island in that row, or take it off the bar. A new one joins on the side of the middle, so that
     /// whatever is in the corner stays there. Only the button for the desktop belongs into the corner itself.
     pub fn put(&mut self, i: Island, to: Option<Zone>) {
-        if self.zone(i) == to {
+        if self.zone(i) == to && !(i == Island::ShowDesktop && to == Some(Zone::Middle) && self.position(i) != 50) {
             return;
         }
         for z in Self::ZONES {
             self.row_mut(z).retain(|x| *x != i);
+        }
+        if i == Island::ShowDesktop {
+            self.positions.remove(&i);
+            if to == Some(Zone::Middle) {
+                self.positions.insert(i, 50);
+            }
         }
         let Some(z) = to else { return };
         let row = self.row_mut(z);

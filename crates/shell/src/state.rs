@@ -256,6 +256,7 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    Reply(u32, usize),
     Program,
     Search,
     FolderName,
@@ -491,6 +492,8 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    NoteAction(u32, usize),
+    NoteOptions(u32),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -884,6 +887,7 @@ pub struct State {
     pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
 
+    pub sending: std::collections::HashSet<u32>,
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     /// The sender whose notifications are all listed.
@@ -1118,6 +1122,7 @@ impl State {
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
+            sending: Default::default(),
             notes: vec![],
             notes_denied: false,
             unfolded: None,
@@ -1882,6 +1887,7 @@ pub mod tests {
             face: None,
             click: None,
             source: None,
+            actions: vec![],
             asks: false,
             tray: None,
         };
@@ -1907,6 +1913,7 @@ pub mod tests {
             click: None,
             source: None,
             tray: None,
+            actions: vec![],
             asks: false,
         };
         assert!(st.push_toast(note(0, "first"), None).until.is_none());
@@ -2011,8 +2018,20 @@ pub mod tests {
     #[test]
     fn a_stale_notification_click_cannot_open_a_different_toast() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note =
-            |id| os::notify::Note { id, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let note = |id| os::notify::Note {
+            id,
+            app: String::new(),
+            aumid: String::new(),
+            title: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            actions: vec![],
+            asks: false,
+        };
         st.notes.push(note(1));
         st.toast = Some(Toast { note: note(2), until: Some(Instant::now()), source: None, to: To::Sender });
         assert_eq!(st.note(1), Some(&note(1)));
@@ -2044,7 +2063,20 @@ pub mod tests {
     #[test]
     fn news_is_in_the_pill_or_on_a_card() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let note = os::notify::Note {
+            id: 1,
+            app: "a".into(),
+            aumid: String::new(),
+            title: "b".into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            actions: vec![],
+            asks: false,
+        };
         st.toast = Some(Toast { note, until: Some(Instant::now() + Duration::from_secs(60)), source: None, to: To::Sender });
         assert!(st.pill(1) == Pill::Toast && st.card(1).is_none());
         st.cfg.alerts.card = Corner::TopRight;

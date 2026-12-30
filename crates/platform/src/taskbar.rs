@@ -196,22 +196,18 @@ fn clear(h: HWND) {
         }
     }
 }
-fn is_clear(h: HWND) -> bool {
-    alpha(h) == Some(0)
-}
+
 /// Every taskbar that can be seen goes: at once, and see-through as soon as Explorer has answered. One that cannot be made so stays hidden.
 fn clear_all() {
     for h in explorer_bars() {
         cover_one(h);
         clear(h);
-        if is_clear(h) && !unsafe { IsWindowVisible(h) }.as_bool() {
-            let _ = unsafe { ShowWindowAsync(h, SW_SHOWNA) };
-        }
+        // Alpha alone can leave the independently composed XAML backdrop visible on hover.
     }
 }
 /// Not waiting: if Explorer hangs, the bar must not hang with it.
 fn cover_one(h: HWND) -> bool {
-    let seen = !is_clear(h) && unsafe { IsWindowVisible(h) }.as_bool();
+    let seen = unsafe { IsWindowVisible(h) }.as_bool();
     if seen {
         let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
     }

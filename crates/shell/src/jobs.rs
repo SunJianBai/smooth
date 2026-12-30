@@ -88,6 +88,7 @@ pub enum Msg {
     Taken(bool),
     /// Nobody was there to hear of the click on a notification of that app.
     Unheard(String),
+    NoteSent(u32, bool),
     /// An app with that name could not open what was dropped on it.
     NotOpened(String),
     /// To be pinned to the bar behind that app, or first of all.

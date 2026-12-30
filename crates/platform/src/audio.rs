@@ -529,6 +529,9 @@ fn matches_player(source: &str, exe: &str) -> bool {
         "chrome" => id == "googlechrome" || id.starts_with("chrome."),
         "msedge" => id == "microsoftedge" || id.starts_with("msedge.") || id.starts_with("microsoft.microsoftedge_"),
         "firefox" => id.starts_with("mozilla.firefox"),
+        "splayer" | "splayer-next" | "splayer next" | "splayernext" | "splayer_next" => {
+            id.split(['.', '!', '/']).any(|name| matches!(name, "splayer" | "splayer-next" | "splayer next" | "splayernext" | "splayer_next"))
+        }
         "cloudmusic" => id.contains("cloudmusic"),
         "spotify" => id.starts_with("spotify"),
         "qqmusic" => id.contains("qqmusic"),
@@ -798,6 +801,8 @@ mod tests {
 
     #[test]
     fn player_routing() {
+        assert!(matches_player("top.imsyy.splayer-next", r"C:\Music\SPlayer-Next.exe"));
+        assert!(!matches_player("top.imsyy.splayer-next", r"C:\Music\Other.exe"));
         assert!(matches_player("Chrome", r"C:\Browser\chrome.exe"));
         assert!(matches_player("NetEase.CloudMusic", r"D:\Music\cloudmusic.exe"));
         assert!(!matches_player("Chrome", r"C:\Browser\msedge.exe"));

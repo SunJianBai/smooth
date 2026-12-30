@@ -21,7 +21,11 @@ const EVENTS: usize = 4;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications || st.tab == Tab::Notes && st.notes.iter().any(|n| !n.actions.is_empty()), Tab::Notes)]
+        .into_iter()
+        .filter(|t| t.0)
+        .map(|t| t.1)
+        .collect()
 }
 fn has_lyrics(st: &State) -> bool {
     st.cfg.pill.lyrics && st.music().is_some()
@@ -97,7 +101,7 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
 /// another one is chosen. What was copied is always a lot, and has a window of its own.
 fn needs(st: &State) -> f32 {
-    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
+    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { rows(st, t) as f32 * row_height(t) + actions_height(st, t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
 }
 /// Whether the whole month leaves no room for the lists.
 pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
@@ -205,7 +209,7 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, rows as f32 * row_height(on) + extra + actions_height(st, on)));
         }
     }
     if st.cfg.home.calendar {
@@ -463,6 +467,15 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
 
+fn action_height(note: &smooth_platform::notify::Note) -> f32 {
+    note.actions.len() as f32 * 36.
+}
+fn actions_height(st: &State, t: Tab) -> f32 {
+    if t != Tab::Notes {
+        return 0.;
+    }
+    st.note_rows().iter().map(|r| action_height(&st.notes[r.i])).sum()
+}
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
@@ -562,12 +575,27 @@ pub fn body(ui: &mut Ui) {
         Tab::Notes => {
             let rows = st.note_rows();
             if let Some(first) = rows.iter().position(|r| r.open) {
-                let n = rows.iter().filter(|r| r.open).count();
-                ui.plate(rect(a.x, a.y + first as f32 * h + 1.0, a.w, n as f32 * h - 2.0), 12.0, c.card);
+                let heights = |r: &NoteRow| h + action_height(&st.notes[r.i]);
+                let before = rows[..first].iter().map(heights).sum::<f32>();
+                let group = rows.iter().filter(|r| r.open).map(heights).sum::<f32>();
+                ui.plate(rect(a.x, a.y + before + 1.0, a.w, group - 2.0), 12.0, c.card);
             }
             for row in rows {
                 let n = &st.notes[row.i];
                 let mut r = a.cut_top(h);
+                for (i, button) in n.actions.iter().enumerate() {
+                    let mut line = a.cut_top(36.).inset(8., 2.);
+                    let width = (ui.p.measure(&button.label, 13., 600) + 26.).clamp(72., line.w.min(155.));
+                    let b = if let Some((_, placeholder)) = &button.input {
+                        let b = line.cut_right(width);
+                        line.cut_right(8.);
+                        ui.field(line, Field::Reply(n.id, i), placeholder, None, 13.);
+                        b
+                    } else {
+                        line
+                    };
+                    ui.button(b, None, &button.label, Kind::Normal, Act::NoteAction(n.id, i));
+                }
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
                 r.cut_left(8.0);
@@ -770,7 +798,20 @@ mod tests {
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n)
-            .map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false })
+            .map(|id| Note {
+                id,
+                app: "Mail".into(),
+                aumid: String::new(),
+                title: "Hi".into(),
+                body: String::new(),
+                at: 0,
+                face: None,
+                click: None,
+                source: None,
+                tray: None,
+                actions: vec![],
+                asks: false,
+            })
             .collect()
     }
 

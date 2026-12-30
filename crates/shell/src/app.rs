@@ -784,7 +784,7 @@ impl App {
             }
         }
         if self.st.cfg.look.glass == Glass::Liquid {
-            jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.regions(now))).collect());
+            jobs::set_glass_areas(self.screens.iter().filter(|s| !self.game || !taken(&self.covered, s.m.id)).map(|s| (s.m.id, s.regions(now))).collect());
         }
         // Scrolling paints on its own, without a refresh.
         self.fetch();
@@ -888,7 +888,8 @@ impl App {
                 let _ = self.to.stats.send(None);
             }
         }
-        if !(self.st.cfg.status.seconds && self.st.cfg.status.shows(Symbol::Clock) && self.shows(|i| i == Island::Status)) {
+        let compact_clock = self.visible && self.st.cfg.compact.time && self.screens.iter().any(|s| s.side == Side::Compact);
+        if !(self.st.cfg.status.seconds && (compact_clock || self.st.cfg.status.shows(Symbol::Clock) && self.shows(|i| i == Island::Status))) {
             self.cancel(Tick::Clock);
         } else if !self.waiting(Tick::Clock) {
             self.after(Tick::Clock, 0);
@@ -1456,7 +1457,7 @@ impl App {
         if code == LANGUAGE {
             return self.look_at_keyboard();
         }
-        if code == FLASH && self.pass_to(h) {
+        if code == FLASH && (self.desktop.restoring(h) || self.pass_to(h)) {
             return;
         }
         if code == FLASH {
@@ -1906,6 +1907,14 @@ impl App {
             Msg::Downloaded(d) => self.downloaded(d),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
+            Msg::NoteSent(id, ok) => {
+                st.sending.remove(&id);
+                if ok {
+                    self.dismiss(id);
+                } else {
+                    self.say(tr("Notifications"), tr("That did not work"));
+                }
+            }
             Msg::Unheard(id) => {
                 self.unanswered = None;
                 self.show(&id);
@@ -2789,6 +2798,9 @@ impl App {
         if let Some(monitor) = foreground_full {
             self.remember_game(front, monitor);
         }
+        // Apex may run on a monitor without a Smooth bar.
+        let host = foreground_full.and_then(|_| util::process_path(wins::pid(util::hwnd(front)))).unwrap_or_default();
+        let apex = self.st.cfg.games.step_aside && matches!(util::file_stem(&host).to_ascii_lowercase().as_str(), "r5apex" | "r5apex_dx12");
         let mut covered: Vec<isize> = vec![];
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
@@ -2801,6 +2813,8 @@ impl App {
             // What is in front on that screen decides, not only what has the keyboard.
             let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id).map(|w| w.hwnd);
             if self.xbox
+                || apex
+                || foreground_full == Some(s.m.id) && wins::game_host(&host)
                 || scaled.contains(&s.m.id)
                 || [Some(front).filter(|h| !behind.contains(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
             {
@@ -2825,7 +2839,7 @@ impl App {
                 .or_else(|| foreground_full.and_then(|_| util::process_path(wins::pid(util::hwnd(front)))))
                 .unwrap_or_default()
                 .to_lowercase();
-            let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
+            let known = wins::game_host(&host) || exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
             let large = || wins::fullscreen(front).is_some() || scaled.contains(&wins::monitor_of(front));
             self.xbox || known && large() || wins::game_running()
         };
@@ -3469,6 +3483,7 @@ impl App {
             notify::Event::All(v, new) => {
                 self.notes_ready = true;
                 self.st.notes_denied = false;
+                self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(id,_) if !v.iter().any(|n|n.id==*id)));
                 self.st.notes = v;
                 if !new.is_empty() {
                     self.banner.told(Instant::now());
@@ -3553,7 +3568,7 @@ impl App {
         if alerts.flashing && !told && !alerts.muted.iter().chain(&alerts.no_flash).any(|m| m == id) {
             let app = self.st.app_name(id);
             let body = tr("Wants your attention").into();
-            self.toast(notify::Note { id: 0, app: app.clone(), aumid: id.into(), title: app, body, at: util::now(), face: None, click: None, source: None, tray: None, asks: false });
+            self.toast(notify::Note { id: 0, app: app.clone(), aumid: id.into(), title: app, body, at: util::now(), face: None, click: None, source: None, tray: None, actions: vec![], asks: false });
             if let Some(t) = self.st.toast.as_mut().filter(|t| t.note.aumid == id) {
                 t.to = To::Flash;
             }
@@ -3617,6 +3632,7 @@ impl App {
             click: None,
             source: None,
             tray: None,
+            actions: vec![],
             asks: false,
         };
         self.st.told_on = self.teller();
@@ -3746,7 +3762,7 @@ impl App {
                 let id = self.st.app_of(util::process_path(tray::window_pid(hwnd)).unwrap_or_default());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, asks: false });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, actions: vec![], asks: false });
                 }
             }
         }

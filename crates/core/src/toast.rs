@@ -158,6 +158,8 @@ pub enum Click {
     Open(String),
     /// The program that sent it gets these words back, and only that one knows what they mean.
     Tell(String),
+    /// It says nothing about clicks, but has this name, by which its program may know it.
+    Named(String),
 }
 /// What a click on it does, if it says so.
 pub fn click(xml: &str) -> Option<Click> {
@@ -168,6 +170,18 @@ pub fn click(xml: &str) -> Option<Click> {
         "" | "foreground" | "background" => Some(Click::Tell(words)),
         _ => None,
     }
+}
+/// What a click on one with this name does. Programs made with Electron rarely write anything about clicks into a
+/// notification: they remember which one leads where.
+pub fn click_named(xml: &str, tag: &str) -> Option<Click> {
+    // Mostly the first tag says nothing at all.
+    let elsewhere = head(xml).is_some_and(|t| attr(t, "activationType").is_some());
+    click(xml).or_else(|| (xml.contains("<toast") && !elsewhere && tag_words(tag).is_some()).then(|| Click::Named(tag.into())))
+}
+/// How a program made with Electron is told that the notification of this name was clicked. It takes the words apart at
+/// these signs, so a name with one of them would not arrive whole.
+pub fn tag_words(tag: &str) -> Option<String> {
+    (!tag.is_empty() && !tag.contains(['&', '='])).then(|| format!("type=click&tag={tag}"))
 }
 /// The class that an app of a package names for such words, in the manifest of the package.
 pub fn listener(manifest: &str, app: &str) -> Option<String> {
@@ -190,6 +204,86 @@ fn is_link(s: &str) -> bool {
     // One letter is a drive.
     let named = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     named && !["file", "shell", "search", "search-ms", "ms-msdt"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub label: String,
+    pub target: Option<Click>,
+    pub input: Option<(String, String)>,
+}
+impl Action {
+    pub fn address(&self, text: &str) -> Option<String> {
+        let Some(Click::Open(uri)) = &self.target else { return None };
+        if !is_link(uri) || uri.contains(char::is_control) {
+            return None;
+        }
+        let Some((id, _)) = &self.input else { return Some(uri.clone()) };
+        let (base, fragment) = uri.split_at(uri.find('#').unwrap_or(uri.len()));
+        let sep = if base.contains('?') { '&' } else { '?' };
+        Some(format!("{base}{sep}{}={}{fragment}", crate::search::encode(id), crate::search::encode(text)))
+    }
+}
+/// Only direct action elements after the visual. Leave unfamiliar layouts to Windows.
+pub fn actions(xml: &str) -> Vec<Action> {
+    if asks(xml) {
+        return vec![];
+    }
+    let Some((_, tail)) = xml.split_once("</visual>") else { return vec![] };
+    let Some(mut rest) = tail
+        .trim_start()
+        .strip_prefix("<actions")
+        .filter(|s| s.starts_with('>') || s.starts_with(char::is_whitespace))
+        .and_then(|s| s.get(end_of_tag(s)? + 1..)?.split_once("</actions>").map(|p| p.0))
+    else {
+        return vec![];
+    };
+    let mut inputs = vec![];
+    let mut buttons = vec![];
+    while !rest.trim().is_empty() {
+        rest = rest.trim_start();
+        let Some(end) = end_of_tag(rest) else { return vec![] };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        if tag.strip_prefix("<input").is_some_and(|s| s.starts_with(char::is_whitespace)) {
+            if attr(tag, "type").as_deref() != Some("text") {
+                return vec![];
+            }
+            if let Some(id) = attr(tag, "id").filter(|v| !v.is_empty() && v.len() <= 128) {
+                inputs.push((id, attr(tag, "placeHolderContent").unwrap_or_default()));
+            }
+        } else if tag.strip_prefix("<action").is_some_and(|s| s.starts_with(char::is_whitespace)) && buttons.len() < 5 {
+            buttons.push(tag);
+        } else if !matches!(tag, "</action" | "</input") {
+            return vec![];
+        }
+    }
+    buttons
+        .into_iter()
+        .filter_map(|tag| {
+            let args = attr(tag, "arguments")?;
+            let target = match attr(tag, "activationType").unwrap_or_default().to_ascii_lowercase().as_str() {
+                "protocol" if is_link(&args) && !args.contains(char::is_control) => Some(Click::Open(args)),
+                "system" if args.eq_ignore_ascii_case("dismiss") => None,
+                "" | "foreground" | "background" if !args.is_empty() => Some(Click::Tell(args)),
+                _ => return None,
+            };
+            let label = attr(tag, "content").filter(|v| !v.trim().is_empty()).or_else(|| target.is_none().then(|| crate::i18n::tr("Dismiss").to_owned()))?;
+            let input = if let Some(id) = attr(tag, "hint-inputId") { Some(inputs.iter().find(|(k, _)| *k == id)?.clone()) } else { None };
+            Some(Action { label, target, input })
+        })
+        .collect()
+}
+
+#[test]
+fn toast_actions_only_send_explicit_replies() {
+    let xml = r#"<toast><visual></visual><actions><input type="text" id="reply"/><action content="发送" arguments="dsh-notify://answer?x=1&amp;y=2#q" activationType="protocol" hint-inputId="reply"/><action content="no" arguments="file:///bad" activationType="protocol"/><action content="dismiss" activationType="system" arguments="dismiss"/></actions></toast>"#;
+    let a = actions(xml);
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].address("a&中").unwrap(), "dsh-notify://answer?x=1&y=2&reply=a%26%E4%B8%AD#q");
+    assert!(a[1].target.is_none());
+    assert!(actions(&xml.replace("<toast>", r#"<toast scenario="alarm">"#)).is_empty());
+    assert!(actions(&xml.replace("</actions>", "")).is_empty());
 }
 
 /// Those of one sender together, as places in the list, which has the newest first. Whoever sent something last comes first.
@@ -429,6 +523,17 @@ mod tests {
         let tell = |l: &str| Some(Click::Tell(l.to_string()));
         assert_eq!(click(r#"<toast launch="ms-settings:printers"/>"#), tell("ms-settings:printers"));
         assert_eq!(click(r#"<toast activationType="Foreground" launch="action=open&amp;chat=7"/>"#), tell("action=open&chat=7"));
+    }
+    #[test]
+    fn a_name_will_do_when_nothing_is_said_about_clicks() {
+        let named = |xml, tag| click_named(xml, tag);
+        assert_eq!(named("<toast><visual/></toast>", "7c1e-4b"), Some(Click::Named("7c1e-4b".into())));
+        assert_eq!(named(r#"<toast launch=""/>"#, "a"), Some(Click::Named("a".into())));
+        assert_eq!(named(r#"<toast launch="chat=7"/>"#, "a"), Some(Click::Tell("chat=7".into())));
+        for (xml, tag) in [("<toast/>", ""), ("<toast/>", "a&type=reply"), ("<toast/>", "a=b"), ("", "a"), (r#"<toast activationType="protocol" launch="calc.exe"/>"#, "a")] {
+            assert_eq!(named(xml, tag), None, "{xml} {tag}");
+        }
+        assert_eq!(tag_words("n#https://a.b#07").as_deref(), Some("type=click&tag=n#https://a.b#07"));
     }
     #[test]
     fn finds_who_hears_a_click() {

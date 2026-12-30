@@ -284,16 +284,23 @@ impl Lister {
 #[derive(Default)]
 pub struct Desktop {
     saved: Vec<(isize, u32)>,
+    restoring: Vec<(isize, u32, Instant)>,
 }
 impl Desktop {
+    pub fn restoring(&mut self, h: isize) -> bool {
+        self.restoring.retain(|(_, _, when)| when.elapsed() < Duration::from_millis(900));
+        self.restoring.iter().any(|&(w, p, _)| w == h && pid(hwnd(h)) == p)
+    }
     pub fn toggle(&mut self, windows: &[Win]) {
         // A fresh list excludes closed windows and other virtual desktops.
         // Check the process too, since Windows can recycle a handle.
         let live = |h, p| windows.iter().any(|w| w.hwnd == h && w.pid == p) && pid(hwnd(h)) == p && on_taskbar(hwnd(h), || false).is_some();
+        self.restoring.clear();
         let mut restored = false;
         for (h, p) in self.saved.drain(..).rev() {
             if live(h, p) && unsafe { IsIconic(hwnd(h)).as_bool() } {
                 unsafe {
+                    self.restoring.push((h, p, Instant::now()));
                     if !ShowWindowAsync(hwnd(h), SW_RESTORE).as_bool() {
                         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
                     }
@@ -699,6 +706,9 @@ pub fn behind_desktop() -> Vec<isize> {
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
 }
 
+pub fn game_host(path: &str) -> bool {
+    matches!(crate::util::file_stem(path).to_ascii_lowercase().as_str(), "crosvm" | "googleplaygames" | "googleplaygameservices" | "r5apex" | "r5apex_dx12")
+}
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
@@ -724,7 +734,10 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor, || GetForegroundWindow() == w && game_running()).then_some(m.0 as isize)
+        let q = i.rcMonitor;
+        let exact = [r.left - q.left, r.top - q.top, r.right - q.right, r.bottom - q.bottom].iter().all(|v| v.abs() <= 2);
+        let full = is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, q, || GetForegroundWindow() == w && game_running());
+        (full || exact && crate::util::process_path(pid).is_some_and(|p| game_host(&p))).then_some(m.0 as isize)
     }
 }
 /// Is this a window for a moment, right over `ours`? A screenshot tool puts one over everything, and the taskbar would not show
@@ -1206,6 +1219,10 @@ mod tests {
             pump();
             assert!(!iconic(0) && iconic(1));
             assert!(desktop.saved.is_empty());
+            assert!(desktop.restoring(list[0].hwnd));
+            assert!(!desktop.restoring(list[1].hwnd));
+            desktop.restoring[0].2 -= Duration::from_secs(1);
+            assert!(!desktop.restoring(list[0].hwnd));
             for w in &list[..2] {
                 DestroyWindow(hwnd(w.hwnd)).unwrap();
             }
@@ -1276,6 +1293,12 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn game_exceptions_are_scoped_to_the_executable() {
+        assert!(game_host(r"C:\Program Files\Google\Play Games\crosvm.exe"));
+        assert!(game_host(r"C:\games\r5apex_dx12.exe"));
+        assert!(!game_host(r"C:\games\r5apex\chrome.exe"));
     }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {

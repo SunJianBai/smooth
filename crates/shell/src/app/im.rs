@@ -104,7 +104,20 @@ impl App {
                     _ => "New message",
                 };
                 self.toast_from(
-                    notify::Note { id: 0, app: app.into(), aumid: id, title: app.into(), body: text.into(), at: util::now(), face: None, click: None, source: None, tray: None, asks: false },
+                    notify::Note {
+                        id: 0,
+                        app: app.into(),
+                        aumid: id,
+                        title: app.into(),
+                        body: text.into(),
+                        at: util::now(),
+                        face: None,
+                        click: None,
+                        source: None,
+                        tray: None,
+                        actions: vec![],
+                        asks: false,
+                    },
                     Some(source),
                 );
             }
@@ -137,7 +150,20 @@ mod tests {
         signals.queue("QQ", "qq".into(), now + Duration::from_millis(400), MessageSource { uid: Some(5), ..source });
         assert_eq!(signals.pending["QQ"].2.uid, Some(5));
         assert_eq!(signals.pending["QQ"].1, now + Duration::from_millis(900));
-        signals.native(&notify::Note { id: 9, app: "QQ".into(), aumid: "qq".into(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false });
+        signals.native(&notify::Note {
+            id: 9,
+            app: "QQ".into(),
+            aumid: "qq".into(),
+            title: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            actions: vec![],
+            asks: false,
+        });
         signals.queue("QQ", "qq".into(), now + Duration::from_secs(1), source);
         assert!(signals.pending.is_empty());
     }

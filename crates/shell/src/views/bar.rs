@@ -1239,7 +1239,7 @@ const COVER: f32 = 48.0;
 fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let c = ui.c;
     let full = ui.p.measure(&t.title, 13.0, 600);
-    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, r.cy() - 17., r.w, 18.0), Some(rect(r.x, r.cy(), r.w, 16.0))) };
     let style = Ui::style(13.0, 600, c.text, Align::Left);
     if full > r.w && st.cfg.look.marquee && st.moves() && !st.saving() {
         ui.out.marquee = Some((title, t.title.clone(), style));
@@ -1453,7 +1453,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     ui.icon_button(r.center(28.0, 28.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
                 });
             }
-            if let Some((label, name, act, w)) = super::note::extra(f.sh, t) {
+            if !n.actions.is_empty() && n.actions.len() <= 2 && n.actions.iter().all(|b| b.input.is_none() && f.sh.measure(&b.label, 13., 600, None).0 <= 88.) {
+                for (i, b) in n.actions.iter().enumerate() {
+                    let width = f.sh.measure(&b.label, 13., 600, None).0.ceil() + 24.;
+                    f.add(width, |ui, r| {
+                        ui.button(r.center(width, 28.), None, &b.label, Kind::Normal, Act::NoteAction(n.id, i));
+                    });
+                    f.gap(5.);
+                }
+            } else if let Some((label, name, act, w)) = super::note::extra(f.sh, t) {
                 f.add(w, |ui, r| ui.button(r.center(w, 28.0), None, &label, Kind::Normal, act).label = name.into());
                 f.gap(6.0);
             }

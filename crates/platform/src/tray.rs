@@ -61,7 +61,7 @@ fn pin_key(r: &Request, by_guid: bool, path: &str) -> String {
     }
     let h = hwnd(r.hwnd);
     if !path.is_empty() {
-        return format!("app:{}:{}", crate::util::file_stem(path).to_lowercase(), r.uid);
+        return tray_key(&format!("app:{}", crate::util::file_stem(path).to_lowercase()), r.uid);
     }
     // A higher-integrity process may not allow a query for its executable.
     let mut name = [0u16; 256];
@@ -1029,6 +1029,11 @@ mod tests {
             b[8 + 24 + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
         }
         b
+    }
+    #[test]
+    fn volatile_ids_use_the_same_key_as_saved_pins() {
+        let r = parse(&wire(ADD, 0x1_0001, 0, "Cloudy")).unwrap();
+        assert_eq!(pin_key(&r, false, r"C:\Music\Cloudy.exe"), "app:cloudy:any");
     }
     #[test]
     fn life_of_an_icon() {
