@@ -4,7 +4,7 @@ use crate::app::{App, Tick};
 use crate::drop::{self, Does, Hint, Load};
 use crate::jobs::Msg;
 use crate::layout::GAP;
-use crate::overlay::{in_the_middle, Cargo, Panel, Side, Slot};
+use crate::overlay::{in_the_middle, Cargo, Grip, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{DragIcon, Place, Poke, Pull, TileAt};
 use crate::ui::{g, Role};
@@ -56,6 +56,14 @@ pub enum Grab {
         win: isize,
         slot: Slot,
         icon: Option<DragIcon>,
+    },
+    /// An edge of the Start menu held to resize it: where the pointer was, the edges, and the size it began with.
+    Resize {
+        win: isize,
+        edges: Grip,
+        from: (f32, f32),
+        width: f32,
+        height: f32,
     },
     /// A tray icon on the pointer. `State::tray_drag` knows more.
     Arrange {
@@ -125,6 +133,14 @@ const APP_DRAG: f32 = 5.0;
 const GROUP_DELAY: u64 = 220;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
+fn cursor_of(grip: Grip) -> win::Cursor {
+    match (grip.left || grip.right, grip.top) {
+        (true, true) => if grip.left { win::Cursor::SizeNWSE } else { win::Cursor::SizeNESW },
+        (true, false) => win::Cursor::SizeEW,
+        (false, true) => win::Cursor::SizeNS,
+        (false, false) => win::Cursor::Arrow,
+    }
+}
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How long the pill shows the volume or the brightness.
@@ -313,6 +329,12 @@ impl App {
             }
             Grab::App(..) => self.drag_app(n, at),
             Grab::Start { .. } => self.drag_pin(n, x, y),
+            Grab::Resize { win, edges, from, width, height } => {
+                let (win, edges, from, width, height) = (*win, *edges, *from, *width, *height);
+                if self.screens[n].input == win {
+                    self.drag_resize(n, edges, from, width, height, x, y);
+                }
+            }
             Grab::Rim(i, px, py) => {
                 if (x - px).hypot(y - py) > ISLAND_DRAG && self.can_drag(n, *i) {
                     self.take_island(n, *i, along((*px, *py)), at);
@@ -438,6 +460,7 @@ impl App {
             self.edge = edge;
         }
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        win::cursor(self.pointer_cursor(n, &hit, at));
         self.point_at_tray(n, hit, at);
         if hit == self.hover {
             if let (true, Some(at)) = (over_apps, at) {
@@ -469,7 +492,6 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
             let over = spot.as_ref().and_then(|s| window_of(&s.act));
@@ -491,6 +513,29 @@ impl App {
             Peek::Gap if !self.waiting(Tick::Peek) => self.after(Tick::Peek, 120),
             Peek::Gap => {}
             Peek::Keep => self.cancel(Tick::Peek),
+        }
+    }
+
+    /// The pointer's shape: the edges of Start, the field it is on, or an arrow.
+    fn pointer_cursor(&self, n: usize, hit: &Option<(isize, Slot, Option<Place>)>, at: Option<(f32, f32)>) -> win::Cursor {
+        if let Grab::Resize { edges, .. } = &self.grab {
+            return cursor_of(*edges);
+        }
+        if let (Some((x, y)), true) = (at, matches!(self.grab, Grab::None)) {
+            if self.panel() == Some(&What::Start) {
+                if let Some((grip, _)) = self.screens[n].start_grip(&self.st, x, y) {
+                    return cursor_of(grip);
+                }
+            }
+        }
+        let field = match hit {
+            Some((_, slot, Some(place))) => self.screens[n].spot(*slot, *place).is_some_and(|(spot, _)| spot.role == Role::Field),
+            _ => false,
+        };
+        if field {
+            win::Cursor::Text
+        } else {
+            win::Cursor::Arrow
         }
     }
 
@@ -751,7 +796,7 @@ impl App {
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         self.dropping = false;
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Arrange { .. } | Grab::Start { .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Arrange { .. } | Grab::Start { .. } | Grab::Resize { .. }) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -762,6 +807,15 @@ impl App {
         self.stop_tray_hover();
         self.end_peek();
         self.show_focus(None);
+        if button == Button::Left && self.panel() == Some(&What::Start) {
+            if let Some((edges, _)) = self.screens[n].start_grip(&self.st, x, y) {
+                let (width, height) = crate::views::tiles::size(&self.st, self.screens[n].ctx);
+                win::capture(Some(h));
+                win::cursor(cursor_of(edges));
+                self.grab = Grab::Resize { win: h, edges, from: (x, y), width, height };
+                return;
+            }
+        }
         let hit = self.screens[n].hit(&self.st, x, y);
         if hit.is_none() && self.screens[n].dismiss_outside && self.panel() == Some(&What::Start) {
             win::capture(Some(h));
@@ -921,7 +975,7 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Arrange { .. } | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Arrange { .. } | Grab::Start { .. } | Grab::Resize { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -1028,6 +1082,9 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Resize { .. } => {
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
             Grab::Window => self.drop_window(),
             Grab::Arrange { zero, pitch } => {
                 self.drag_preview((x - zero) / pitch);
@@ -1069,6 +1126,12 @@ impl App {
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
+            }
+            Grab::Resize { win, .. } => {
+                if let Some(n) = self.index(win) {
+                    self.point(n, None);
+                }
+                self.dirty |= topic::VIEW | topic::SEARCH;
             }
             Grab::Window => {
                 self.shown.cargo = None;
@@ -1170,6 +1233,29 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }
             _ => {}
+        }
+    }
+
+    /// Dragging the left or right edge snaps the width to whole tile columns; the top edge sets the height freely.
+    fn drag_resize(&mut self, n: usize, edges: Grip, from: (f32, f32), width: f32, height: f32, x: f32, y: f32) {
+        let (dx, dy) = (x - from.0, y - from.1);
+        if edges.left || edges.right {
+            // The menu is centred over its button, so both sides move: twice the travel makes the held edge follow the pointer.
+            let target = width + if edges.right { 2.0 * dx } else { -2.0 * dx };
+            let cols = crate::views::tiles::cols_for_width(&self.st, target);
+            if cols != self.st.cfg.tiles.cols.clamp(4, 12) {
+                self.set(|c| c.tiles.cols = cols);
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
+        }
+        if edges.top {
+            let ctx = self.screens[n].ctx;
+            let (least, most) = crate::views::tiles::height_limits(&self.st, ctx);
+            let target = (height - dy).clamp(least, most);
+            if self.st.cfg.tiles.height.is_none_or(|h| (h - target).abs() > 0.01) {
+                self.set(|c| c.tiles.height = Some(target));
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
         }
     }
 

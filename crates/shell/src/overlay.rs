@@ -59,6 +59,13 @@ pub struct Cargo {
     pub to: Option<Landing>,
 }
 
+/// Which edges of a panel the pointer holds to resize it. Its foot stays on the bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grip {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+}
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     panel_owner(st, w).filter(|_| !floats(st, w))
@@ -1311,6 +1318,22 @@ impl Overlay {
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         })
+    }
+    /// The edges of the Start menu a press can take to resize it, when the pointer is on one of them.
+    pub fn start_grip(&self, st: &State, x: f32, y: f32) -> Option<(Grip, Rect)> {
+        if !views::tiled(st) {
+            return None;
+        }
+        let s = &self.bar.iter().find(|(_, s)| s.what == What::Start)?.1;
+        let strip = if lifts(st, &What::Start) { views::bar::PILL_H } else { 0.0 };
+        let r = s.rect;
+        let content = Rect { x: r.x, y: r.y, w: r.w, h: (r.h - strip).max(0.0) };
+        if !content.contains(x, y) {
+            return None;
+        }
+        const BAND: f32 = 7.0;
+        let grip = Grip { left: x - content.x <= BAND, right: content.x + content.w - x <= BAND, top: y - content.y <= BAND };
+        (grip.left || grip.right || grip.top).then_some((grip, content))
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;

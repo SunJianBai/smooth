@@ -330,18 +330,43 @@ fn chrome() -> f32 {
     2.0 * PAD + FIELD + GAP
 }
 
-pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let n = columns(st);
-    let w = 2.0 * PAD + RAIL + GAP + LIST + GAP + wall_w(n, cols(st));
-    let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle {
+fn room_of(st: &State, ctx: Ctx) -> f32 {
+    ctx.h - if st.cfg.search.start_at == StartAt::Middle {
         (2.0 * crate::layout::strip(st)).max(120.0)
     } else {
         // The bar stays at the bottom of the screen and the menu rises above it.
         let bar = st.cfg.bar.distance + crate::views::bar::pill_height(st, ctx.monitor) + if st.cfg.bar.magnify { 16.0 } else { 10.0 };
         (bar + 18.0).max(24.0)
-    };
+    }
+}
+
+/// The lowest and highest the menu can be dragged to: enough for the rail and a little of the wall, up to the screen.
+pub fn height_limits(st: &State, ctx: Ctx) -> (f32, f32) {
+    let room = room_of(st, ctx).max(1.0);
+    ((chrome() + 120.0).min(room), room)
+}
+
+/// The width of the menu with `c` small tile columns in each group.
+pub fn width_for(st: &State, c: usize) -> f32 {
+    2.0 * PAD + RAIL + GAP + LIST + GAP + wall_w(columns(st), c.clamp(4, 12))
+}
+
+/// The group width, in small tile columns, that comes closest to a menu width: dragging an edge snaps to whole columns.
+pub fn cols_for_width(st: &State, width: f32) -> usize {
+    let n = columns(st) as f32;
+    let walls = width - (2.0 * PAD + RAIL + GAP + LIST + GAP);
+    let step = CELL + CELL_GAP;
+    let c = ((walls - (n - 1.0) * COL_GAP - n * (2.0 * BOX_PAD - CELL_GAP)) / (n * step)).round();
+    (c as isize).clamp(4, 12) as usize
+}
+
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let w = width_for(st, cols(st));
+    let room = room_of(st, ctx);
     let body = wall_h(st).max(list_h(st));
-    let h = (chrome() + body).min(room).min(TALLEST).max(chrome() + 160.0).min(room);
+    let natural = (chrome() + body).min(room).min(TALLEST).max(chrome() + 160.0).min(room);
+    let (least, most) = height_limits(st, ctx);
+    let h = st.cfg.tiles.height.map_or(natural, |height| height.clamp(least, most));
     (w.min(ctx.w - 24.0), h)
 }
 
