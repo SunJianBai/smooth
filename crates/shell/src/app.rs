@@ -2764,6 +2764,10 @@ impl App {
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         let foreground = wins::foreground();
+        // Start11 may put its menu up without taking the foreground from a game; watch it while the game owns the screen.
+        if self.game && wins::external_start_menu_window().is_some() {
+            self.observe_launcher(foreground);
+        }
         let menu_monitor = self.st.cfg.search.windows_start.then(wins::external_start_menu_monitor).flatten();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
