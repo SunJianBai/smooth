@@ -39,6 +39,37 @@ pub fn settings(save: bool) -> Option<String> {
     let (kind, suggest) = if save { (&FileSaveDialog, w!("Smooth.toml")) } else { (&FileOpenDialog, PCWSTR::null()) };
     ask(kind, tr("Settings"), w!("*.toml"), suggest)
 }
+/// Programs, scripts and shortcuts for the wall of tiles, one or more of them.
+pub fn tiles() -> Vec<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) else { return vec![] };
+        let names = [HSTRING::from(tr("Programs")), HSTRING::from(tr("Programs and scripts")), HSTRING::from(tr("Shortcut files")), HSTRING::from(tr("All files"))];
+        let types = [
+            COMDLG_FILTERSPEC { pszName: PCWSTR(names[0].as_ptr()), pszSpec: w!("*.exe") },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(names[1].as_ptr()), pszSpec: w!("*.exe;*.bat;*.cmd;*.ps1;*.vbs;*.js;*.py;*.ahk") },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(names[2].as_ptr()), pszSpec: w!("*.lnk;*.url;*.appref-ms") },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(names[3].as_ptr()), pszSpec: w!("*.*") },
+        ];
+        if d.SetFileTypes(&types).is_err() {
+            return vec![];
+        }
+        let options = d.GetOptions().unwrap_or_default();
+        let _ = d.SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        if d.Show(None).is_err() {
+            return vec![];
+        }
+        let Ok(items) = d.GetResults() else { return vec![] };
+        let n = items.GetCount().unwrap_or(0);
+        (0..n)
+            .filter_map(|i| {
+                let item = items.GetItemAt(i).ok()?;
+                item.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+            })
+            .collect()
+    }
+}
 
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);

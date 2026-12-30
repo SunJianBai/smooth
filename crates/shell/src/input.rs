@@ -6,7 +6,7 @@ use crate::jobs::Msg;
 use crate::layout::GAP;
 use crate::overlay::{in_the_middle, Cargo, Panel, Side, Slot};
 use crate::state::*;
-use crate::surface::{DragIcon, Place, Poke, Pull};
+use crate::surface::{DragIcon, Place, Poke, Pull, TileAt};
 use crate::ui::{g, Role};
 use crate::uia::Ask;
 use crate::views::topic;
@@ -17,7 +17,7 @@ use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::layout::{drop_at, drop_index, move_item, Item, Seat};
-use smooth_core::start::{Drag, Target, Tile};
+use smooth_core::start::{Drag, Target, Tile, TileDrag};
 use smooth_core::{rect, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, tray, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -225,12 +225,27 @@ impl App {
                     self.feel(n, slot, place, None);
                     let icon = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.drag_icon(cx, &pin)).and_then(Result::ok);
                     self.point(n, None);
-                    self.st.pin_drag = Drag::new(&self.st.start_pins(), self.st.start_folder, &pin);
-                    // In the groups of tiles the drag stays inside the group it began in.
-                    if self.st.tiles() {
-                        let id = self.st.tile_group().map(|g| g.id);
-                        if let Some(d) = self.st.pin_drag.as_mut() {
-                            d.board = id;
+                    // The wall of tiles has drags of its own: inside a group, into another group, or in from the list.
+                    let wall = crate::views::tiled(&self.st) && self.st.start_folder.is_none() && self.panel() == Some(&What::Start);
+                    if wall {
+                        self.st.pin_drag = None;
+                        self.st.tile_drag = self.st.cfg.bar.start_groups.as_ref().and_then(|groups| {
+                            let from = groups.find_tile(&pin);
+                            let raisable = match &pin {
+                                Tile::App(id) => from.is_some() || !groups.holds(id),
+                                _ => from.is_some(),
+                            };
+                            raisable.then(|| TileDrag { from, tile: pin.clone(), over: None, tab: None })
+                        });
+                    } else {
+                        self.st.tile_drag = None;
+                        self.st.pin_drag = Drag::new(&self.st.start_pins(), self.st.start_folder, &pin);
+                        // In a folder sheet of the tiles the drag stays inside its folder.
+                        if self.st.tiles() {
+                            let id = self.st.tile_group().map(|g| g.id);
+                            if let Some(d) = self.st.pin_drag.as_mut() {
+                                d.board = id;
+                            }
                         }
                     }
                     self.grab = Grab::Start { win: h, slot, icon };
@@ -872,7 +887,8 @@ impl App {
                 let drag = spot.drag.clone().filter(|_| !beside);
                 let pin = match &spot.act {
                     Act::StartTile(tile) => Some(tile.clone()),
-                    _ => None,
+                    // An app of the list of all apps can be dragged onto the wall of tiles.
+                    _ => spot.tile.clone(),
                 };
                 Grab::Press { win: h, slot, place, label: spot.label.clone(), window: window_of(&spot.act), button, shift: win::held(VK_SHIFT), x, y, drag, pin, take: spot.take }
             }
@@ -926,7 +942,7 @@ impl App {
                 if hit != Some((slot, Some(place))) || spot.label != label || window_of(&spot.act) != window {
                     return;
                 }
-                if pin.is_some() && !matches!(&spot.act, Act::StartTile(t) if Some(t) == pin.as_ref()) {
+                if pin.is_some() && !matches!(&spot.act, Act::StartTile(t) if Some(t) == pin.as_ref()) && spot.tile.is_none() {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -972,6 +988,34 @@ impl App {
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
+                let wall = win == h && button == Button::Left && self.panel() == Some(&What::Start) && self.st.start_folder.is_none();
+                if wall {
+                    if let Some(mut d) = self.st.tile_drag.take() {
+                        // Let go over a tab that did not have time to open: the tile goes to that group, and the tab opens.
+                        let mut open = None;
+                        if d.over.is_none() {
+                            if let Some(g) = d.tab {
+                                if let Some(len) = self.st.cfg.bar.start_groups.as_ref().and_then(|x| x.group(g)).map(|x| x.pins.0.len()) {
+                                    let at = match d.from {
+                                        Some((fg, _)) if fg == g => len.saturating_sub(1),
+                                        _ => len,
+                                    };
+                                    d.over = Some((g, at));
+                                    open = Some(g);
+                                }
+                            }
+                        }
+                        self.set(move |c| {
+                            if let Some(groups) = c.bar.start_groups.as_mut() {
+                                if groups.place(&d) {
+                                    if let Some(g) = open {
+                                        groups.open_tab(g);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
                 if let Some(d) = self.st.pin_drag.take().filter(|d| win == h && button == Button::Left && d.folder == self.st.start_folder && self.panel() == Some(&What::Start)) {
                     let board = d.board;
                     let mut pins = self.st.start_pins();
@@ -1016,6 +1060,7 @@ impl App {
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.st.pin_drag = None;
+                self.st.tile_drag = None;
                 self.dirty |= topic::SEARCH;
                 if let Some(n) = self.index(win) {
                     self.point(n, None);
@@ -1130,15 +1175,22 @@ impl App {
 
     fn drag_pin(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Start { win, slot, icon } = &self.grab else { return };
+        let (win, slot) = (*win, *slot);
         let screen = &self.screens[n];
-        if screen.input != *win {
+        if screen.input != win {
             return;
         }
-        let Some(s) = screen.surface(*slot) else { return };
+        let Some(s) = screen.surface(slot) else { return };
+        let (lx, ly) = (x - s.rect.x, y - s.rect.y);
         if let Some(icon) = icon {
-            icon.move_to(x - s.rect.x, y - s.rect.y, screen.scale);
+            icon.move_to(lx, ly, screen.scale);
         }
-        let cell = s.page.pin_cell(x - s.rect.x, y - s.rect.y);
+        if self.st.tile_drag.is_some() {
+            let hit = s.page.tile_at(lx, ly).filter(|_| s.rect.contains(x, y));
+            self.aim_tile(hit);
+            return;
+        }
+        let cell = s.page.pin_cell(lx, ly);
         let outside = self.st.start_folder.is_some() && !s.rect.contains(x, y) && screen.hit(&self.st, x, y).is_some_and(|(slot, _)| screen.surface(slot).is_some_and(|s| s.what == What::Start));
         let Some(d) = &mut self.st.pin_drag else { return };
         let old = (d.gap, d.target);
@@ -1157,7 +1209,64 @@ impl App {
         self.dirty |= topic::SEARCH;
     }
 
+    /// Where a held tile (or an app from the list) would land at the point it is over: a group, a place in it, or
+    /// the closed tab of a group that should open under it.
+    fn aim_tile(&mut self, hit: Option<TileAt>) {
+        let next = {
+            let Some(groups) = self.st.cfg.bar.start_groups.as_ref() else { return };
+            let Some(d) = self.st.tile_drag.as_ref() else { return };
+            let len = |id: u32| groups.group(id).map_or(0, |g| g.pins.0.len());
+            // The place in a group counted without the tile that is held; the pointer gives it with the tile still there.
+            let gap = |group: u32, raw: usize| -> usize {
+                match d.from {
+                    Some((fg, fs)) if fg == group => raw.saturating_sub(usize::from(raw > fs)).min(len(group).saturating_sub(1)),
+                    _ => raw.min(len(group)),
+                }
+            };
+            match hit {
+                Some(TileAt::Tab { group }) => {
+                    if groups.group(group).is_some_and(|g| g.open) {
+                        (Some((group, gap(group, len(group)))), None)
+                    } else {
+                        (None, Some(group))
+                    }
+                }
+                Some(TileAt::Cell { group, index, before }) => {
+                    let raw = (index + usize::from(!before)).min(len(group));
+                    (Some((group, gap(group, raw))), None)
+                }
+                Some(TileAt::Box { group }) => (Some((group, gap(group, len(group)))), None),
+                None => (None, None),
+            }
+        };
+        let Some(d) = self.st.tile_drag.as_mut() else { return };
+        if (d.over, d.tab) == next {
+            return;
+        }
+        d.over = next.0;
+        d.tab = next.1;
+        self.cancel(Tick::StartGroup);
+        if next.1.is_some() {
+            self.after(Tick::StartGroup, GROUP_DELAY);
+        }
+        self.dirty |= topic::SEARCH;
+    }
+
     pub fn arm_start_group(&mut self) {
+        if self.st.tile_drag.is_some() {
+            let Some(g) = self.st.tile_drag.as_ref().and_then(|d| d.tab) else { return };
+            let closed = self.st.cfg.bar.start_groups.as_ref().and_then(|x| x.group(g)).is_some_and(|g| !g.open);
+            if closed {
+                // A held tile over the name of a closed group opens it, as Start11 does.
+                self.set(|c| {
+                    if let Some(groups) = c.bar.start_groups.as_mut() {
+                        groups.open_tab(g);
+                    }
+                });
+                self.dirty |= topic::SEARCH;
+            }
+            return;
+        }
         let Grab::Start { icon, .. } = &self.grab else { return };
         let Some(d) = self.st.pin_drag.as_mut().filter(|d| matches!(d.target, Target::Wait(_))) else { return };
         d.arm();

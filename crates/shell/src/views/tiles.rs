@@ -208,6 +208,10 @@ fn app_row(ui: &mut Ui, r: Rect, app: &smooth_platform::apps::App) {
     let name = st.app_name(&app.id);
     let s = ui.spot(r, &name, 12.0, Act::Launch(app.id.clone()));
     s.alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+    if st.tiles() {
+        // The app can be held and dropped on the wall of tiles.
+        s.tile = Some(Tile::App(app.id.clone()));
+    }
     let pic = rect(r.x + 12.0, r.cy() - 14.0, 28.0, 28.0);
     ui.picture(&IconRef::App(app.id.clone()), pic);
     ui.text(&name, rect(r.x + 50.0, r.y, r.w - 60.0, r.h), 13.5, 400, c.text);
@@ -422,11 +426,16 @@ fn draw_bed(ui: &mut Ui, r: Rect, b: &Bed, groups: &Groups) {
                 None => c.track,
             };
             ui.p.fill(chip, 9.0, fill);
+            // A tab of a group that is closed lights up while a tile is held over it to open it.
+            if ui.st.tile_drag.as_ref().is_some_and(|d| d.tab == Some(tab.id)) && !on {
+                ui.p.stroke(chip.inset(0.5, 0.5), 9.0, 1.5, Color::WHITE.alpha(0.9));
+            }
             ui.center(&tab.name, chip, 13.0, if on { 600 } else { 500 }, Color::WHITE.alpha(if on { 1.0 } else { 0.86 }));
             let s = ui.spot(chip, &tab.name, 10.0, Act::TileTab(tab.id));
             s.role = Role::Radio(on);
             s.alt = Act::Open(What::Menu(Menu::TileGroup(tab.id)));
             s.tip = Some(tab.name.clone());
+            ui.out.tile_tabs.push(TileTab { group: tab.id, chip });
             x += w + 5.0;
         }
     } else {
@@ -443,23 +452,33 @@ fn draw_bed(ui: &mut Ui, r: Rect, b: &Bed, groups: &Groups) {
     };
     ui.p.fill(body, BOX_R, fill);
     let mut inner = rect(body.x + BOX_PAD, body.y + BOX_PAD, grid_w(cols(ui.st)), body.h - 2.0 * BOX_PAD);
-    grid(ui, &mut inner, active, None, groups);
+    grid(ui, &mut inner, active, None, groups, Some(body));
+    // The box a held tile would drop into is outlined.
+    if ui.st.tile_drag.as_ref().is_some_and(|d| matches!(d.over, Some((gid, _)) if gid == active.id)) {
+        ui.p.stroke(body.inset(1.0, 1.0), BOX_R, 1.5, c.accent.alpha(0.8));
+    }
 }
 
 /// The tiles of a group in their cells. The held one leaves its place, and the place it would go to is marked.
-fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>, groups: &Groups) {
+fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>, groups: &Groups, frame: Option<Rect>) {
     let st = ui.st;
     let pins: Vec<Pin> = match folder {
         Some(id) => g.pins.folder(id).map(|f| f.apps.iter().cloned().map(Pin::App).collect()).unwrap_or_default(),
         None => g.pins.0.clone(),
     };
-    let drag = st.pin_drag.as_ref().filter(|d| d.board == Some(g.id) && d.folder == folder);
+    // The drag inside a folder sheet still goes through the pins of Start; the wall has drags of its own.
+    let drag = st.pin_drag.as_ref().filter(|d| folder.is_some() && d.board == Some(g.id) && d.folder == folder);
+    let held = st.tile_drag.as_ref().filter(|_| folder.is_none());
     let c = cols(st);
     let (slots, rows) = start::spread(&pins, c);
     let rows = rows.max(1);
     let at = rect(a.x, a.y, grid_w(c), rows as f32 * CELL + (rows - 1) as f32 * CELL_GAP);
+    let mut cells: Vec<Rect> = vec![Rect::default(); pins.len()];
     for s in &slots {
         let r = cell_rect(s).offset(at.x, at.y);
+        if s.pin < cells.len() {
+            cells[s.pin] = r;
+        }
         // While a tile is held, the cells are those of its group alone: the drag counts them from its own group.
         if drag.is_some() || !st.pin_drag.as_ref().is_some_and(|d| d.board.is_some()) {
             if s.pin < ui.out.pin_cells.len() {
@@ -472,8 +491,14 @@ fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>, groups: &
         if drag.is_some_and(|d| d.from == s.pin) {
             continue;
         }
+        if held.is_some_and(|d| d.from == Some((g.id, s.pin))) {
+            continue;
+        }
         let Some(pin) = pins.get(s.pin) else { continue };
         paint(ui, r, pin, groups);
+    }
+    if let Some(frame) = frame {
+        ui.out.tile_beds.push(TileBed { group: g.id, frame, cells: cells.clone() });
     }
     if let Some(d) = drag {
         match d.target {
@@ -488,6 +513,23 @@ fn grid(ui: &mut Ui, a: &mut Rect, g: &TileGroup, folder: Option<u32>, groups: &
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(d) = held {
+        if let Some((_, to)) = d.over.filter(|(gid, _)| *gid == g.id) {
+            // The place is counted without the held tile; the cells still show it, so count it back in.
+            let from = d.from.filter(|(fg, _)| *fg == g.id).map(|(_, i)| i);
+            let orig = match from {
+                Some(s) if to >= s => to + 1,
+                _ => to,
+            };
+            if cells.is_empty() {
+                ui.p.stroke(rect(at.x, at.y, grid_w(c), CELL), 12.0, 2.0, ui.c.accent);
+            } else if let Some(r) = cells.get(orig) {
+                ui.p.fill(rect(r.x - CELL_GAP / 2.0 - 1.5, r.y, 3.0, r.h), 1.5, ui.c.accent);
+            } else if let Some(r) = cells.last() {
+                ui.p.fill(rect(r.right() + CELL_GAP / 2.0 - 1.5, r.y, 3.0, r.h), 1.5, ui.c.accent);
+            }
         }
     }
     a.cut_top(at.h);
@@ -572,5 +614,5 @@ pub fn folder_body(ui: &mut Ui) {
     let Some(groups) = ui.st.cfg.bar.start_groups.as_ref() else { return };
     let Some(g) = groups.list.iter().find(|g| g.pins.folder(f.id).is_some()) else { return };
     let mut a = ui.p.area();
-    grid(ui, &mut a, g, Some(f.id), groups);
+    grid(ui, &mut a, g, Some(f.id), groups, None);
 }

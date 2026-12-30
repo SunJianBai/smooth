@@ -194,7 +194,9 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
-        What::Start if st.tiles() => (format!("start{}{}{}{:?}", st.draft(Field::Search).trim().is_empty(), st.tile_apps, st.rename.is_some(), st.cfg.bar.start_groups), String::new()),
+        // The tiles of the wall are painted again in place when a group changes: opening a tab under a held tile must not
+        // swap the page and take the held tile with it.
+        What::Start if st.tiles() => (format!("start{}{}{}", st.draft(Field::Search).trim().is_empty(), st.tile_apps, st.rename.is_some()), String::new()),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
@@ -207,7 +209,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
 }
 
 /// Start with tiles in groups, as long as nothing is looked for: typing turns it into search like the other one.
-fn tiled(st: &State) -> bool {
+pub fn tiled(st: &State) -> bool {
     st.tiles() && st.draft(Field::Search).trim().is_empty()
 }
 

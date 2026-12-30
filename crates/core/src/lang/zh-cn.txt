@@ -1139,3 +1139,7 @@ How many small tiles stand side by side in a group = 每个群组中一行并排
 8 columns = 8 列
 10 columns = 10 列
 12 columns = 12 列
+Add file… = 添加文件…
+Programs and scripts = 程序和脚本
+Shortcut files = 快捷方式
+All files = 所有文件

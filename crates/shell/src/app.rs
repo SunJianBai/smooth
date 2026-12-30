@@ -2172,6 +2172,15 @@ impl App {
                     c.bar.start_button = StartButton::Picture;
                 }
             }),
+            Msg::ChosenTiles(group, files) => self.set(move |c| {
+                let Some(groups) = c.bar.start_groups.as_mut() else { return };
+                let target = groups.group(group).map(|g| g.id).or_else(|| groups.list.first().map(|g| g.id));
+                let Some(target) = target else { return };
+                for f in &files {
+                    let at = groups.group(target).map_or(0, |g| g.pins.0.len());
+                    groups.insert_app(target, f, at);
+                }
+            }),
             Msg::ChosenTool(t, path) => self.set(move |c| *c.tools.slot(t) = path.clone()),
             Msg::Kept(Ok(())) => self.say(tr("The settings are saved"), ""),
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),

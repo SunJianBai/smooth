@@ -564,6 +564,11 @@ pub fn launch(id: &str, admin: bool) -> bool {
         return crate::util::open(id);
     }
     let direct = id.contains(":\\");
+    // Opening a PowerShell script shows it in an editor instead of running it, so hand it to PowerShell.
+    if direct && id.to_lowercase().ends_with(".ps1") {
+        let script = format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", id);
+        return crate::util::run(&crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"), &script, admin);
+    }
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);

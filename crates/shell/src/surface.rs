@@ -463,6 +463,17 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
+/// What a point over the wall of tiles is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TileAt {
+    /// A tile of a group: its place in the group, and whether the pointer is on the left half of it.
+    Cell { group: u32, index: usize, before: bool },
+    /// The box of a group, away from its tiles.
+    Box { group: u32 },
+    /// The chip of a tab above a box.
+    Tab { group: u32 },
+}
+
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
 pub struct Page {
@@ -969,6 +980,24 @@ impl Page {
         let (i, r) = b.out.pin_cells.iter().enumerate().find(|(_, r)| r.contains(x, y))?;
         let along = (x - r.x) / r.w;
         Some(Zone::at(i, if b.rtl { 1.0 - along } else { along }, (y - r.y) / r.h))
+    }
+    /// What a point over the wall of tiles of Start is on: a tile of a group, the box of it, or the chip of a tab.
+    pub fn tile_at(&self, x: f32, y: f32) -> Option<TileAt> {
+        let b = self.body.as_ref().filter(|b| b.area.contains(x, y))?;
+        let (x, y) = (x - b.area.x, y - b.area.y + b.scroll);
+        if let Some(t) = b.out.tile_tabs.iter().find(|t| t.chip.contains(x, y)) {
+            return Some(TileAt::Tab { group: t.group });
+        }
+        for bed in &b.out.tile_beds {
+            if !bed.frame.contains(x, y) {
+                continue;
+            }
+            if let Some((i, r)) = bed.cells.iter().enumerate().find(|(_, r)| r.contains(x, y)) {
+                return Some(TileAt::Cell { group: bed.group, index: i, before: (x - r.x) / r.w < 0.5 });
+            }
+            return Some(TileAt::Box { group: bed.group });
+        }
+        None
     }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {

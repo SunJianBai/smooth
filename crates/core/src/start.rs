@@ -52,14 +52,26 @@ impl Pin {
     }
 }
 
-/// The pinned tiles of Start in groups, as the Start menu of Windows 10 has them. Each group is a list of its own; a drag stays
-/// inside the group it began in.
+/// The pinned tiles of Start in groups, as the Start menu of Windows 10 has them. Each group is a list of its own; a tile
+/// can be dragged inside its group, into another group, or in from the list of all apps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Groups {
     pub list: Vec<TileGroup>,
     /// The next free number for a folder or a tile of the web.
     pub next: u32,
+}
+
+/// A tile held over the wall of tiles of Start: which tile, where it came from, and where letting go would put it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileDrag {
+    /// The group and the place the tile would leave; `None` for an app dragged in from the list of all apps.
+    pub from: Option<(u32, usize)>,
+    pub tile: Tile,
+    /// The group and the place in it (counted without the tile) that it would take.
+    pub over: Option<(u32, usize)>,
+    /// The tab of a box under the pointer that is not open: its box shows that group after a moment.
+    pub tab: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -202,6 +214,50 @@ impl Groups {
         let to = if i == 0 { 0 } else { i - 1 };
         self.list[to].pins.0.extend(gone.pins.0);
         self.list[to].pins.repair();
+    }
+    /// Where a tile of the wall is: its group and its place in the list of that group.
+    pub fn find_tile(&self, tile: &Tile) -> Option<(u32, usize)> {
+        self.list.iter().find_map(|g| g.pins.0.iter().position(|p| p.matches(tile)).map(|i| (g.id, i)))
+    }
+    /// Whether the app is anywhere on the wall, in a group or inside a folder of one.
+    pub fn holds(&self, id: &str) -> bool {
+        self.list.iter().any(|g| g.pins.contains(id))
+    }
+    /// Puts a new app tile in a group at a place, if the app is not on the wall yet.
+    pub fn insert_app(&mut self, group: u32, id: &str, at: usize) -> bool {
+        if self.holds(id) {
+            return false;
+        }
+        let Some(g) = self.group_mut(group) else { return false };
+        let at = at.min(g.pins.0.len());
+        g.pins.0.insert(at, Pin::App(id.to_string()));
+        true
+    }
+    /// Carries out what a held tile was let go for: another place in its group, another group, or the wall for an app
+    /// of the list of all apps.
+    pub fn place(&mut self, drag: &TileDrag) -> bool {
+        let Some((to, at)) = drag.over else { return false };
+        if self.group(to).is_none() {
+            return false;
+        }
+        let pin = match drag.from {
+            Some((from, from_at)) => {
+                let Some(g) = self.group_mut(from) else { return false };
+                if g.pins.0.get(from_at).is_none_or(|p| !p.matches(&drag.tile)) {
+                    return false;
+                }
+                g.pins.0.remove(from_at)
+            }
+            // A tab that is not open may have been opened for the drop; what it holds counts.
+            None => match &drag.tile {
+                Tile::App(id) if !self.holds(id) => Pin::App(id.clone()),
+                _ => return false,
+            },
+        };
+        let Some(g) = self.group_mut(to) else { return false };
+        let at = at.min(g.pins.0.len());
+        g.pins.0.insert(at, pin);
+        true
     }
     /// A tile goes to another group, at the end of it.
     pub fn move_to(&mut self, from: u32, tile: &Tile, to: u32) {
@@ -860,5 +916,69 @@ start_pins = ["a", "b", "c"]"#,
         assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
         cfg.bar.start_pins.as_mut().unwrap().ungroup(1);
         assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+    }
+
+    fn wall() -> Groups {
+        let mut g = Groups::seeded(StartPins::from_bar(&["a".into(), "b".into(), "c".into()]), "One");
+        let two = g.new_group("Two");
+        g.group_mut(two).unwrap().pins.0.push(Pin::Large { app: "d".into() });
+        g
+    }
+    fn names(pins: &[Pin]) -> Vec<&str> {
+        pins.iter().map(|p| match p {
+            Pin::App(a) | Pin::Large { app: a } => a.as_str(),
+            _ => "?",
+        }).collect()
+    }
+    #[test]
+    fn a_tile_moves_within_its_group_and_to_another() {
+        let mut g = wall();
+        let two = g.list[1].id;
+        // "a" (place 0) goes between "b" and "c": place 1 in the group without it.
+        let d = TileDrag { from: Some((1, 0)), tile: app("a"), over: Some((1, 1)), tab: None };
+        assert!(g.place(&d));
+        assert_eq!(names(&g.group(1).unwrap().pins.0), ["b", "a", "c"]);
+        // "b" leaves for the other group at its start, "c" goes to the end of it.
+        let d = TileDrag { from: Some((1, 0)), tile: app("b"), over: Some((two, 0)), tab: None };
+        assert!(g.place(&d));
+        let d = TileDrag { from: Some((1, 1)), tile: app("c"), over: Some((two, 2)), tab: None };
+        assert!(g.place(&d));
+        assert_eq!(names(&g.group(1).unwrap().pins.0), ["a"]);
+        let two_pins = &g.group(two).unwrap().pins.0;
+        assert_eq!(names(two_pins), ["b", "d", "c"]);
+        assert!(matches!(two_pins[1], Pin::Large { .. }));
+        // What is no longer where the drag said is not moved.
+        let d = TileDrag { from: Some((1, 0)), tile: app("b"), over: Some((two, 0)), tab: None };
+        assert!(!g.place(&d));
+        let d = TileDrag { from: Some((1, 0)), tile: app("a"), over: Some((99, 0)), tab: None };
+        assert!(!g.place(&d));
+        // A large tile keeps its size on the way.
+        let d = TileDrag { from: Some((two, 1)), tile: app("d"), over: Some((1, 1)), tab: None };
+        assert!(g.place(&d));
+        assert!(matches!(g.group(1).unwrap().pins.0[1], Pin::Large { .. }));
+    }
+    #[test]
+    fn an_app_dragged_in_lands_once_and_a_pinned_one_moves() {
+        let mut g = wall();
+        let d = TileDrag { from: None, tile: app("x"), over: Some((1, 1)), tab: None };
+        assert!(g.place(&d));
+        assert_eq!(names(&g.group(1).unwrap().pins.0), ["a", "x", "b", "c"]);
+        // Already there: the same drag is refused, as is one that claims it came from the list.
+        assert!(!g.place(&d));
+        assert!(!g.insert_app(1, "x", 0));
+        // From the list, but already pinned: it is the tile on the wall that moves.
+        assert_eq!(g.find_tile(&app("x")), Some((1, 1)));
+        let moved = TileDrag { from: g.find_tile(&app("x")), tile: app("x"), over: Some((2, 0)), tab: None };
+        assert!(g.place(&moved));
+        assert_eq!(g.find_tile(&app("x")), Some((g.list[1].id, 0)));
+        // Inside a folder it is held, but has no place on the wall to move from.
+        let two = g.list[1].id;
+        g.group_mut(1).unwrap().pins.group(&app("a"), &app("b"), "Work");
+        assert!(g.holds("b"));
+        assert_eq!(g.find_tile(&app("b")), None);
+        let d = TileDrag { from: None, tile: app("b"), over: Some((two, 0)), tab: None };
+        assert!(!g.place(&d));
+        assert!(g.insert_app(two, "y", 99));
+        assert_eq!(g.group(two).unwrap().pins.0.last(), Some(&Pin::App("y".into())));
     }
 }

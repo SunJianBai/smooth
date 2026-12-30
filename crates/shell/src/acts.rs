@@ -298,6 +298,7 @@ impl App {
                     g.resize_all(id);
                 }
             }),
+            Act::AddTiles(group) => jobs::choose_tiles(&self.link, group),
             Act::SortGroup(id) => {
                 let names: std::collections::HashMap<String, String> = self.st.apps.iter().map(|a| (a.id.clone(), self.st.app_name(&a.id))).collect();
                 let folders: std::collections::HashMap<u32, String> = self.st.cfg.bar.start_groups.as_ref().map(|g| g.list.iter().flat_map(|g| g.pins.folders().map(|f| (f.id, f.name.clone())).collect::<Vec<_>>()).collect()).unwrap_or_default();

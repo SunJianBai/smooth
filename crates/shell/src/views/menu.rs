@@ -209,6 +209,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(g::ADD, tr("New tab"), Act::NewTab(gid)),
                 i(g::ADD, tr("New group"), Act::NewGroup),
                 i(g::GLOBE, tr("Web page"), Act::NewUrl(gid)),
+                i(g::ADD, tr("Add file…"), Act::AddTiles(gid)),
             ];
             if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
                 let g = groups.group(gid);
@@ -264,6 +265,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![i(g::ADD, tr("New group"), Act::NewGroup)];
             if let Some(g) = st.tile_group() {
                 v.push(i(g::GLOBE, tr("Web page"), Act::NewUrl(g.id)));
+                v.push(i(g::ADD, tr("Add file…"), Act::AddTiles(g.id)));
             }
             v
         }

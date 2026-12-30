@@ -328,6 +328,8 @@ pub enum Act {
     SortGroup(u32),
     /// Every tile of a group becomes large, or small again.
     ResizeAll(u32),
+    /// Choose programs, scripts or shortcuts to put on the wall, as tiles of that group.
+    AddTiles(u32),
     /// Show all apps instead of the groups of tiles, or the groups again.
     TileApps(bool),
     /// Open the tab of that group in the box of tabs it belongs to.
@@ -848,6 +850,8 @@ pub struct State {
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
+    /// A tile held over the wall of tiles, or an app dragged in from the list of all apps.
+    pub tile_drag: Option<smooth_core::start::TileDrag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -1053,6 +1057,7 @@ impl State {
         rename: None,
             open_folders: Default::default(),
             pin_drag: None,
+            tile_drag: None,
             clips: vec![],
             sort: Sort::All,
             selected: 0,

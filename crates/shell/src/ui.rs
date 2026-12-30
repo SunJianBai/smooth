@@ -143,6 +143,23 @@ pub struct Spot {
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
     pub pic: Option<String>,
+    /// Something on the wall of tiles that can be pulled onto it from the list of all apps by holding and moving.
+    pub tile: Option<smooth_core::start::Tile>,
+}
+
+/// A box of tiles drawn in the scrolled wall: the group it shows, its frame, and the cell of every pin of that group.
+#[derive(Clone, Debug)]
+pub struct TileBed {
+    pub group: u32,
+    pub frame: Rect,
+    pub cells: Vec<Rect>,
+}
+
+/// The chip of a tab above its box, in the scrolled wall.
+#[derive(Clone, Debug)]
+pub struct TileTab {
+    pub group: u32,
+    pub chip: Rect,
 }
 
 /// A picture that keeps its identity between redraws, so it can glide to its new place.
@@ -255,6 +272,9 @@ pub struct Out {
     pub centre: Option<Rect>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// The boxes of tiles in the wall of Start, and the tabs above them, for dragging tiles over them.
+    pub tile_beds: Vec<TileBed>,
+    pub tile_tabs: Vec<TileTab>,
 }
 impl Out {
     /// The same on a page of width `w` that is laid out from right to left.
@@ -268,6 +288,11 @@ impl Out {
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.side).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
+        self.tile_beds.iter_mut().for_each(|b| {
+            flip(&mut b.frame);
+            b.cells.iter_mut().for_each(flip);
+        });
+        self.tile_tabs.iter_mut().for_each(|t| flip(&mut t.chip));
     }
 }
 
@@ -373,6 +398,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             drag: None,
             take: None,
             pic: None,
+            tile: None,
         });
         self.out.spots.last_mut().unwrap()
     }

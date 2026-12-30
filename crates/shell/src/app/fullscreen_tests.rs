@@ -409,6 +409,7 @@ fn interaction_regression() -> Result<()> {
         y: spots[0].1.cy(),
         drag: spots[0].2.clone(),
         take: None,
+        tile: None,
     };
     app.input(Ev::Move(h, x, y));
     assert!(app.st.tray_drag.is_some());

@@ -132,6 +132,8 @@ pub enum Msg {
     DesktopChanged,
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// Programs, scripts or shortcuts chosen for the wall of tiles, and the group they go to.
+    ChosenTiles(u32, Vec<String>),
     /// The drives that can be pulled out.
     Drives(Vec<os::drives::Drive>),
     /// Whether that one may be pulled out now.
@@ -822,6 +824,17 @@ pub fn choose_icon(link: &Link, id: String) {
     thread("icon", move || {
         if let Some(p) = crate::pick::picture() {
             link.send(os::image::load(&p, 16).map_or_else(|e| Msg::Kept(Err(e.message())), |_| Msg::ChosenIcon(id, p)));
+        }
+    });
+}
+
+/// Let the user choose programs, scripts or shortcuts for the wall of tiles.
+pub fn choose_tiles(link: &Link, group: u32) {
+    let link = link.clone();
+    thread("tiles", move || {
+        let files = crate::pick::tiles();
+        if !files.is_empty() {
+            link.send(Msg::ChosenTiles(group, files));
         }
     });
 }
