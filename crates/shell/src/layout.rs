@@ -331,6 +331,16 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
 }
 
+/// A panel of that size that rests on the bar, centred on `from` and kept on the screen. Like a popover, but flush with the
+/// edge of the bar instead of leaving room for magnified icons.
+pub fn docked(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+    let (edge, inset) = (st.cfg.bar.edge, st.cfg.bar.distance + bar::PILL_H);
+    let ((width, height), (len, deep)) = (edge.turn((ctx.w, ctx.h)), edge.turn(size));
+    let len = len.min((width - 2.0 * MARGIN).max(1.0));
+    let deep = deep.min((height - inset - MARGIN).max(1.0));
+    let at = (edge.turn(from.center_point()).0 - len / 2.0).clamp(MARGIN, (width - len - MARGIN).max(MARGIN));
+    edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
+}
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));

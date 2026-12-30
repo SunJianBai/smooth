@@ -63,10 +63,14 @@ pub struct Cargo {
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     panel_owner(st, w).filter(|_| !floats(st, w))
 }
-/// Whether a panel that could grow out of an island opens beside the bar instead. Start always does: the apps stay at
-/// the bottom of the screen while it is open, and the menu rises above them.
+/// Whether a panel that could grow out of an island opens beside the bar instead.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start)
+    panel_owner(st, w).is_some() && st.cfg.bar.floats()
+}
+/// Whether a panel rests on the bar while its island stays in place. Start does when panels are not floating: the app
+/// icons stay visible at the bottom of the screen, and the menu unfolds from its dock above them.
+pub fn lifts(st: &State, w: &What) -> bool {
+    *w == What::Start && panel_owner(st, w).is_some() && !floats(st, w)
 }
 
 /// The island that normally expands, even when the panel is set to float. Start comes out of the pill, or out of the dock its
@@ -117,6 +121,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         // Magnified apps reach above the bar.
         What::Tip(_) => layout::above(st, ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
         w if floats(st, w) => layout::popover(st, ctx, p.from, s),
+        w if lifts(st, w) => layout::docked(st, ctx, p.from, s),
         _ => layout::above(st, ctx, p.from, s, 10.0),
     }
 }
@@ -659,7 +664,7 @@ impl Overlay {
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
         // On a screen where its island is left out, a panel floats.
         let owner = |w: &What| grows_from(st, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
-        let mut grown = panel.as_ref().and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+        let mut grown = panel.as_ref().filter(|p| !lifts(st, &p.what)).and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let edge = self.edge;
         let locked = st.cfg.bar.lock_apps && !edge.upright() && self.side != Side::Compact;
         let mut places = arrange(st, &sh, &mut self.ctx, panel.as_ref(), if locked { None } else { grown });
@@ -714,7 +719,7 @@ impl Overlay {
         // Beside an upright bar a panel comes out of its island and goes back into it.
         let (side, scale) = (self.side, self.scale);
         let source = |w: &What, bar: &[(Island, Surface)]| {
-            let i = panel_owner(st, w).filter(|i| edge.upright() && (*w != What::Start || *i == Island::Apps) && side.shows(*i))?;
+            let i = panel_owner(st, w).filter(|i| (edge.upright() || lifts(st, w)) && (*w != What::Start || *i == Island::Apps) && side.shows(*i))?;
             let r = bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)?;
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
@@ -1757,8 +1762,11 @@ mod tests {
             for what in [What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
-            // Start keeps the bar as it is and opens above it.
-            assert_eq!(grows_from(&st, &What::Start), None);
+            // Start grows out of its island as usual; when not floating, its island stays in sight and the menu rests on
+            // the bar above it.
+            let owner = (!floating).then_some(Island::Pill);
+            assert_eq!(grows_from(&st, &What::Start), owner);
+            assert_eq!(lifts(&st, &What::Start), !floating);
             for what in [What::Quick(Quick::Main), What::Weather] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Status));
             }
@@ -1829,9 +1837,10 @@ mod tests {
             (st.cfg.bar.floating_panels, st.cfg.bar.edge) = (floating && !edge.upright(), edge);
             for at in [StartAt::Pill, StartAt::Middle, StartAt::Button] {
                 st.cfg.search.start_at = at;
-                assert_eq!(floats(&st, &What::Start), at != StartAt::Middle);
+                let float = floating || edge.upright();
+                assert_eq!(floats(&st, &What::Start), float && at != StartAt::Middle);
                 assert_eq!(floats(&st, &What::Home), floating, "the others do not care");
-                assert_eq!(grows_from(&st, &What::Start), None, "the bar stays in sight");
+                assert_eq!(lifts(&st, &What::Start), !float && at != StartAt::Middle, "the bar stays in sight");
             }
         }
     }
