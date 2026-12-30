@@ -345,7 +345,7 @@ fn interaction_regression() -> Result<()> {
     let monitor = app.screens[0].m.id;
     let panel = |what| Some(Panel { what, monitor, from: rect(0., 0., 0., 0.) });
     use smooth_core::start::{Folder, Pin, StartPins};
-    app.st.cfg.bar.start_pins = Some(StartPins(vec![Pin::Folder(Folder { id: 1, name: "Folder".into(), apps: vec!["a".into(), "b".into()] })]));
+    app.st.cfg.bar.start_pins = Some(StartPins(vec![Pin::Folder(Folder { id: 1, name: "Folder".into(), apps: vec!["a".into(), "b".into()], path: None })]));
     app.st.cfg.bar.lock_apps = true;
     app.st.cfg.bar.hide = Hide::Never;
     app.shown.panel = panel(What::Start);

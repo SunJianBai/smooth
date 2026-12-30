@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Globalization::{LCMapStringEx, LCMAP_SORTKEY};
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
@@ -38,6 +39,52 @@ pub struct App {
 
 fn prop(i: &IShellItem2, k: &PROPERTYKEY) -> String {
     unsafe { i.GetString(k).map(take).unwrap_or_default() }
+}
+
+/// Pinyin initial of a Han character, using the same zh-CN collation order as the Start menu.
+pub fn initial(c: char) -> Option<char> {
+    if !('\u{3400}'..='\u{9fff}').contains(&c) {
+        return None;
+    }
+    const BOUNDS: [(char, char); 23] = [
+        ('A', '阿'),
+        ('B', '八'),
+        ('C', '擦'),
+        ('D', '搭'),
+        ('E', '鹅'),
+        ('F', '发'),
+        ('G', '噶'),
+        ('H', '哈'),
+        ('J', '击'),
+        ('K', '喀'),
+        ('L', '拉'),
+        ('M', '妈'),
+        ('N', '拿'),
+        ('O', '哦'),
+        ('P', '啪'),
+        ('Q', '期'),
+        ('R', '然'),
+        ('S', '撒'),
+        ('T', '他'),
+        ('W', '挖'),
+        ('X', '昔'),
+        ('Y', '压'),
+        ('Z', '匝'),
+    ];
+    fn weight(c: char) -> Option<u16> {
+        let src = [c as u16];
+        let mut dst = [0u16; 16];
+        let n = unsafe { LCMapStringEx(w!("zh-CN"), LCMAP_SORTKEY, &src, Some(&mut dst[..]), None, None, LPARAM(0)) };
+        if n < 2 {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), n as usize) };
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+    static MARKS: std::sync::OnceLock<[(char, u16); 23]> = std::sync::OnceLock::new();
+    let marks = MARKS.get_or_init(|| BOUNDS.map(|(l, c)| (l, weight(c).unwrap_or(0))));
+    let w = weight(c)?;
+    marks.iter().rev().find(|(_, b)| w >= *b && *b > 0).map(|(l, _)| *l)
 }
 
 /// Known to Windows by these names, but not to the bindings.
@@ -903,6 +950,14 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn han_names_start_with_pinyin() {
+        let cases = [('微', 'W'), ('钉', 'D'), ('哔', 'B'), ('迅', 'X'), ('计', 'J'), ('设', 'S'), ('照', 'Z'), ('夸', 'K'), ('阿', 'A'), ('匝', 'Z')];
+        for (c, l) in cases {
+            assert_eq!(initial(c), Some(l), "{c}");
+        }
+        assert_eq!(initial('A'), None);
+    }
     #[test]
     fn reads_the_number_of_a_class() {
         let g = GUID::from_u128(0x849d5497_0c74_4be8_a4e0_6f1b2a4f2c11);

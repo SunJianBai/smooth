@@ -71,7 +71,7 @@ fn next(sent: bool, host: bool, visible: bool, safe: bool, tries: u8) -> Action 
 
 impl App {
     fn bridge_enabled(&self) -> bool {
-        !self.run.hands_off && self.st.cfg.general.win_key && !self.st.cfg.search.windows_start && self.visible && self.failed < GIVE_BACK
+        !self.run.hands_off && self.st.cfg.general.win_key && self.visible && self.failed < GIVE_BACK
     }
 
     pub(super) fn remember_game(&mut self, window: isize, monitor: isize) {
@@ -112,17 +112,6 @@ impl App {
         if self.game_start.pending.is_some() || self.screens.iter().any(|s| s.input == front) {
             return;
         }
-        // Start11 replaces the Start menu of Windows: when the key slipped past the hook, its menu is what Windows
-        // opened. Take it as the launcher, close it, and put Smooth's own Start there instead.
-        if let Some(menu) = wins::external_start_menu_window() {
-            if let Some(game) = self.game_start.last.filter(|g| g.live()) {
-                let open = self.panel() == Some(&What::Start) && !self.soft;
-                let recent = self.game_start.intent.map(|(at, show)| (at.elapsed(), show));
-                self.game_start.pending = Some(Pending { host: menu, game, show: should_open(open, recent), sent: false, tries: 0 });
-                self.after(Tick::NativeStart, 0);
-                return;
-            }
-        }
         if let Some(monitor) = wins::fullscreen(front) {
             self.remember_game(front, monitor);
             return;
@@ -144,15 +133,12 @@ impl App {
     pub(super) fn follow_launcher(&mut self) {
         let Some(mut p) = self.game_start.pending.take() else { return };
         let front = wins::foreground();
-        let external = wins::external_start_menu_window();
         if front != p.host && wins::start_host(front) {
             p.host = front;
-        } else if let Some(menu) = external {
-            p.host = menu;
         }
-        let host = front == p.host || external == Some(p.host);
+        let host = front == p.host;
         let safe = self.bridge_enabled() && p.game.live() && (host || front == p.game.window || wins::shell_transition(front) || self.screens.iter().any(|s| s.input == front));
-        let visible = external == Some(p.host) || safe && (host || p.sent) && wins::launcher_visible(front);
+        let visible = safe && (host || p.sent) && wins::launcher_visible(front);
         let action = next(p.sent, host, visible, safe, p.tries);
         match action {
             Action::Dismiss => {

@@ -13,8 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Key {
     /// The Windows key on its own.
     Win,
-    /// A passed-through external Win tap finished: bring the bar up, nothing more.
-    WinShown,
     /// Win+1…9, counted from 0; with Shift: a new window.
     App(usize, bool),
     Quick,
@@ -51,11 +49,6 @@ pub enum Key {
 pub static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 pub static WIN_ONLY: AtomicBool = AtomicBool::new(false);
 pub static WIN: AtomicBool = AtomicBool::new(false);
-/// Win alone and Ctrl+Esc open the Start menu of Windows, so they are left to it.
-pub static THEIR_START: AtomicBool = AtomicBool::new(false);
-/// Win is held, and another real key went down while it was: a shortcut, not a tap, when the Start menu is theirs.
-static EXTERNAL_HELD: AtomicBool = AtomicBool::new(false);
-static EXTERNAL_USED: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 /// Alt and the key above Tab.
 pub static SAME_APP: AtomicBool = AtomicBool::new(false);
@@ -151,7 +144,6 @@ struct On {
     fullscreen: bool,
     win_only: bool,
     win: bool,
-    their_start: bool,
     alt_tab: bool,
     volume: bool,
     clips: bool,
@@ -255,7 +247,7 @@ impl Machine {
                         (self.win, self.win_async, self.used, self.with, self.kept, self.win_at) = (true, false, false, with, false, now);
                         // A successful mask request alone cannot guarantee a game will let
                         // Windows see it. Hold Win until an actual native shortcut follows.
-                        self.hidden = !on.their_start && (on.deaf || on.fullscreen) && (on.win || on.win_only);
+                        self.hidden = (on.deaf || on.fullscreen) && (on.win || on.win_only);
                         self.deferred = self.hidden && !on.deaf;
                     }
                     if self.hidden {
@@ -268,7 +260,7 @@ impl Machine {
                     // Still holding an Alt that came after Win, even one whose press passed for a repeat above.
                     self.used |= self.held_alt && !self.with;
                     // In a game Ctrl or Shift is often held for the game itself.
-                    if active && !self.used && (self.kept || !on.their_start && (on.win_only || on.win && !self.with)) {
+                    if active && !self.used && (self.kept || on.win_only || on.win && !self.with) {
                         // Again, for those who hold Win back and give it to Windows only after the other key.
                         out.mask = !self.deferred;
                         if !self.kept && !self.with {
@@ -338,7 +330,7 @@ impl Machine {
             return Verdict { chord: None, swallow: true, mask: false, key: down.then_some(Key::SwitchApp(self.shift)) };
         }
         // Ctrl+Esc is the standard Windows fallback for Start; Ctrl+Shift+Esc stays Task Manager.
-        if (on.win || on.win_only) && !on.their_start && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+        if (on.win || on.win_only) && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             return Verdict { chord: None, swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
         }
         if on.switching && self.alt {
@@ -440,7 +432,7 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 /// Whether to try out if Windows takes our keys before it sees Win. Other programs see that key too, and some lose the next
 /// letter over it. So only in a game, and outside of one after Windows has refused a key.
 fn should_probe_deaf(vk: u16, down: bool, win_held: bool, other_mod_held: bool, on: &On, refused: bool) -> bool {
-    down && matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN) && !win_held && !on.their_start && (on.win_only || on.win && refused && !other_mod_held)
+    down && matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN) && !win_held && (on.win_only || on.win && refused && !other_mod_held)
 }
 
 /// False if Windows did not take it.
@@ -492,23 +484,6 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
-/// Send a Windows key tap that carries our marker, so Smooth's own hook lets it through and an
-/// external start menu (Start11) can open. Held for a moment: shells that watch the keyboard
-/// ignore a tap with no length to it.
-pub fn external_start() {
-    let win = |up: bool| unsafe {
-        let mut i = press(VK_LWIN, up);
-        i.Anonymous.ki.wScan = 0x5b;
-        i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-        i
-    };
-    // Send the press before any UI work; waiting for a new thread delays every Start click.
-    unsafe { SendInput(&[win(false)], size_of::<INPUT>() as i32) };
-    std::thread::spawn(move || unsafe {
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        SendInput(&[win(true)], size_of::<INPUT>() as i32);
-    });
-}
 /// The right to come to the front a moment later, when a program that runs as administrator may be there: Windows takes no
 /// input from us then. It lets whoever's hotkey is pressed come forward, so one is pressed that is on no keyboard.
 pub struct Right;
@@ -549,37 +524,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
-                let v = VIRTUAL_KEY(k.vkCode as u16);
-                // With the Start menu of Windows (or Start11) in charge, a Win tap only brings the bar out.
-                if THEIR_START.load(Relaxed) {
-                    if !injected && matches!(v, VK_LWIN | VK_RWIN) {
-                        if down {
-                            if !EXTERNAL_HELD.swap(true, Relaxed) {
-                                EXTERNAL_USED.store(false, Relaxed);
-                            }
-                        } else {
-                            EXTERNAL_HELD.store(false, Relaxed);
-                            if !EXTERNAL_USED.swap(false, Relaxed) {
-                                STATE.with_borrow(|(_, post)| {
-                                    if let Some(p) = post.as_ref() {
-                                        p(Key::WinShown);
-                                    }
-                                });
-                            }
-                        }
-                        return CallNextHookEx(None, code, w, l);
-                    }
-                    // Only a real key pressed while Win is held makes it a shortcut; injected
-                    // keys (from Start11, a game overlay, etc.) must not suppress the tap.
-                    if down && !injected && EXTERNAL_HELD.load(Relaxed) {
-                        EXTERNAL_USED.store(true, Relaxed);
-                    }
-                }
                 let mut on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     fullscreen: FULLSCREEN.load(Relaxed),
                     win: WIN.load(Relaxed),
-                    their_start: THEIR_START.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
@@ -720,7 +668,6 @@ mod tests {
     const ALL: On = On {
         win_only: false,
         win: true,
-        their_start: false,
         alt_tab: true,
         volume: true,
         clips: true,
@@ -747,20 +694,6 @@ mod tests {
             assert_eq!(v.iter().map(|v| (v.swallow, v.key)).collect::<Vec<_>>()[1..3], [(false, None); 2], "{with:#x}");
             assert_eq!((v[4].swallow, v[4].key, v[5].swallow), (true, Some(Key::VolumeUp), true), "{with:#x}");
         }
-    }
-    #[test]
-    fn the_start_menu_of_windows_gets_its_keys() {
-        const CTRL: u16 = VK_LCONTROL.0;
-        const ESC: u16 = VK_ESCAPE.0;
-        let theirs = On { their_start: true, ..ALL };
-        for on in [&theirs, &On { their_start: true, deaf: true, ..ALL }, &On { their_start: true, win_only: true, win: false, ..ALL }] {
-            for keys in [[(LWIN, true), (LWIN, false)].as_slice(), &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]] {
-                assert!(run(&mut Machine::default(), on, keys).iter().all(|v| *v == Verdict::default()));
-            }
-        }
-        // Win+A is still ours, and must not open it.
-        let v = run(&mut Machine::default(), &theirs, &[(LWIN, true), (0x41, true), (0x41, false), (LWIN, false)]);
-        assert_eq!((v[1].key, v[3].mask, v[3].key), (Some(Key::Quick), true, None));
     }
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {

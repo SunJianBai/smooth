@@ -37,6 +37,7 @@ pub mod place;
 pub mod power;
 pub mod privacy;
 pub mod scroll;
+pub mod shell;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;

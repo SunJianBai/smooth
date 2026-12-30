@@ -39,6 +39,18 @@ pub fn settings(save: bool) -> Option<String> {
     let (kind, suggest) = if save { (&FileSaveDialog, w!("Smooth.toml")) } else { (&FileOpenDialog, PCWSTR::null()) };
     ask(kind, tr("Settings"), w!("*.toml"), suggest)
 }
+/// A folder, for adding a folder as a group or tab.
+pub fn folder() -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let options = d.GetOptions().unwrap_or_default();
+        let _ = d.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
 /// Programs, scripts and shortcuts for the wall of tiles, one or more of them.
 pub fn tiles() -> Vec<String> {
     unsafe {

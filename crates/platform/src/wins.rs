@@ -86,29 +86,6 @@ pub fn title(h: isize) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-/// Is Start11's Win10 Start menu on screen? Its host window belongs to Explorer and is a
-/// `DV2ControlHost` titled "Start menu"; the native Windows 11 menu uses other classes.
-pub fn external_start_menu_open() -> bool {
-    external_start_menu_monitor().is_some()
-}
-
-/// The window of Start11's Win10 Start menu, while it is on screen. It lives in Explorer as a `DV2ControlHost` titled "Start menu".
-pub fn external_start_menu_window() -> Option<isize> {
-    unsafe {
-        let h = FindWindowW(w!("DV2ControlHost"), w!("Start menu")).ok()?;
-        IsWindowVisible(h).as_bool().then_some(h.0 as isize)
-    }
-}
-
-/// The monitor Start11's menu window is actually on, while it is on screen.
-pub fn external_start_menu_monitor() -> Option<isize> {
-    unsafe {
-        let h = hwnd(external_start_menu_window()?);
-        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
-        (!m.is_invalid()).then_some(m.0 as isize)
-    }
-}
-
 /// A transparent window that lets clicks through.
 fn click_through(ex: WINDOW_EX_STYLE) -> bool {
     ex.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED)
@@ -902,11 +879,6 @@ pub fn launcher_visible(h: isize) -> bool {
 /// SC_TASKLIST toggles. Call only once per confirmed opening, on Explorer's
 /// primary bar, never the Smooth tray proxy or a secondary taskbar.
 pub fn dismiss_launcher(h: isize) -> bool {
-    // Start11's menu is not part of the native Start host; a Win tap toggles it closed the same way it opened it.
-    if external_start_menu_window() == Some(h) {
-        crate::keys::external_start();
-        return true;
-    }
     let Some(bar) = crate::taskbar::explorer_bars().into_iter().find(|w| class(*w) == "Shell_TrayWnd") else { return false };
     start_host(h) && launcher_visible(h) && foreground() == h && unsafe { PostMessageW(Some(bar), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)).is_ok() }
 }

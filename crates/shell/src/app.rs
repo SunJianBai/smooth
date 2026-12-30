@@ -119,8 +119,6 @@ pub enum Tick {
     /// What was plugged in has had time to get its letter.
     Drives,
     Reveal,
-    /// Wait for the external Start menu to appear before showing Smooth's bar.
-    StartReveal,
     /// A finger has rested long enough to mean the right button.
     Hold,
     /// Is the window on the pointer still wanted there?
@@ -343,6 +341,8 @@ pub struct App {
     blinks: Blinks<(isize, u32)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
+    /// The screen whose taskbar apps are under the pointer and magnified.
+    pub apps_hot: Option<usize>,
     /// Another program's file or text hangs on it, over our windows.
     pub dropping: bool,
     /// The list whose edge it is at.
@@ -389,19 +389,11 @@ pub struct App {
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
-    /// The screens where the pointer (or an external start menu's hold) called the bar back.
+    /// The screens where the pointer called the bar back.
     pub revealed: Vec<isize>,
-    /// Until when an external start menu keeps the bar in view after it was called by key or button.
-    start_hold: Option<Instant>,
-    /// The screen whose bar the external start menu is holding up.
-    hold_monitor: Option<isize>,
-    /// When Win was pressed, while waiting for the external menu window to appear before showing the bar.
-    start_wait: Option<Instant>,
     charging: Charging,
     pub trying: Option<smooth_core::config::Feel>,
     pub game: bool,
-    /// The screen the running game is on (the fallback `game && covered.is_empty()` applies only there).
-    game_monitor: Option<isize>,
     start_origin: Option<StartOrigin>,
     game_start: game_start::GameStart,
 
@@ -576,6 +568,7 @@ impl App {
             unanswered: None,
             blinks: Default::default(),
             hover: None,
+            apps_hot: None,
             edge: None,
             dropping: false,
             peeked: None,
@@ -603,13 +596,9 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: vec![],
-            start_hold: None,
-            hold_monitor: None,
-            start_wait: None,
             charging: Charging::default(),
             trying: None,
             game: false,
-            game_monitor: None,
             start_origin: None,
             game_start: game_start::GameStart::default(),
 
@@ -1092,18 +1081,6 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::StartFocus => self.check_start_focus(),
             Tick::NativeStart => self.follow_launcher(),
-            // The external Start menu has been asked for; show the bar as soon as its window is there.
-            Tick::StartReveal => {
-                if wins::external_start_menu_monitor().is_some() {
-                    self.start_wait = None;
-                    self.reveal_for_start(None);
-                } else if self.start_wait.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
-                    self.after(Tick::StartReveal, 12);
-                } else {
-                    self.start_wait = None;
-                    self.reveal_for_start(None);
-                }
-            }
             Tick::Look => {
                 // Win+Shift+Arrow moves a window to another screen without a word.
                 let own = self.screens.len() > 1 && self.st.cfg.bar.apps_on != AppsOn::Everywhere;
@@ -2181,6 +2158,51 @@ impl App {
                     groups.insert_app(target, f, at);
                 }
             }),
+            Msg::ChosenFolderPin(group, path) => self.set(move |c| {
+                let Some(groups) = c.bar.start_groups.as_mut() else { return };
+                let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                let files = crate::acts::scan_folder(&path);
+                if let Some(g) = groups.group_mut(group) {
+                    g.pins.add_folder(&name, files, Some(path.clone()));
+                }
+            }),
+            Msg::ChosenFolderReplace(folder, path) => self.set(move |c| {
+                if let Some(groups) = c.bar.start_groups.as_mut() {
+                    let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                    let files = crate::acts::scan_folder(&path);
+                    if let Some(f) = groups.folder_mut(folder) {
+                        f.name = name;
+                        f.apps = files;
+                        f.path = Some(path.clone());
+                    }
+                }
+            }),
+            Msg::ChosenFolder(group, path, as_tab) => self.set(move |c| {
+                let Some(groups) = c.bar.start_groups.as_mut() else { return };
+                let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+                let files = crate::acts::scan_folder(&path);
+                if as_tab {
+                    let base = groups.group(group).map(|g| g.id).or_else(|| groups.list.first().map(|g| g.id));
+                    let Some(base) = base else { return };
+                    if let Some(nid) = groups.new_tab(base) {
+                        groups.rename_group(nid, &name);
+                        let path = Some(path.clone());
+                        for (i, f) in files.into_iter().enumerate() {
+                            groups.insert_app(nid, &f, i);
+                        }
+                        if let Some(g) = groups.group_mut(nid) {
+                            if let Some(fp) = g.pins.0.iter_mut().find_map(|p| if let smooth_core::start::Pin::Folder(fld) = p { Some(fld) } else { None }) {
+                                fp.path = path;
+                            }
+                        }
+                    }
+                } else {
+                    let nid = groups.new_group(&name);
+                    for (i, f) in files.into_iter().enumerate() {
+                        groups.insert_app(nid, &f, i);
+                    }
+                }
+            }),
             Msg::ChosenTool(t, path) => self.set(move |c| *c.tools.slot(t) = path.clone()),
             Msg::Kept(Ok(())) => self.say(tr("The settings are saved"), ""),
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
@@ -2399,8 +2421,6 @@ impl App {
         self.stop_tray_hover();
         self.game_start = Default::default();
         self.cancel(Tick::NativeStart);
-        self.cancel(Tick::StartReveal);
-        self.start_wait = None;
         self.release_start();
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
@@ -2538,7 +2558,6 @@ impl App {
         let win_only = !self.run.hands_off && self.game && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
-        keys::THEIR_START.store(self.st.cfg.search.windows_start, Relaxed);
         let alt_tab = !self.run.hands_off && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::SAME_APP.store(alt_tab && self.st.cfg.switcher.same_app, Relaxed);
@@ -2764,11 +2783,6 @@ impl App {
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         let foreground = wins::foreground();
-        // Start11 may put its menu up without taking the foreground from a game; watch it while the game owns the screen.
-        if self.game && wins::external_start_menu_window().is_some() {
-            self.observe_launcher(foreground);
-        }
-        let menu_monitor = self.st.cfg.search.windows_start.then(wins::external_start_menu_monitor).flatten();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let foreground_full = wins::fullscreen(front);
@@ -2800,10 +2814,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
         }
-        // While an external Start menu is on screen, the bar on every monitor must stay
-        // interactive (so the pointer can still call it at the edge of another screen);
-        // do not treat this moment as a game that swallows the mouse.
-        let front_is_game = menu_monitor.is_none() && !covered.is_empty() && {
+        let front_is_game = !covered.is_empty() && {
             // A borderless game may not have a taskbar entry yet (or at all).
             let exe = self
                 .st
@@ -2818,7 +2829,7 @@ impl App {
             let large = || wins::fullscreen(front).is_some() || scaled.contains(&wins::monitor_of(front));
             self.xbox || known && large() || wins::game_running()
         };
-        let front_is_shell_overlay = menu_monitor.is_none() && self.game && !front_is_game && wins::shell_overlay(front);
+        let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         let changed = game != self.game;
         if changed {
@@ -2860,23 +2871,6 @@ impl App {
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
-        let now = Instant::now();
-        // Keep the bar up for as long as an external Start menu (Start11) is on screen; the fixed hold only
-        // covers the moment before its window appears. Follow the monitor the menu is really
-        // on (in a fullscreen game the cursor position can be stale or on another display).
-        if self.st.cfg.search.windows_start {
-            if let Some(monitor) = wins::external_start_menu_monitor() {
-                if self.screen(monitor).is_some() {
-                    if !self.revealed.contains(&monitor) {
-                        self.revealed.push(monitor);
-                    }
-                    self.hold_monitor = Some(monitor);
-                    self.start_hold = Some(now + Duration::from_millis(700));
-                }
-            }
-        }
-        let (held_screen, held_until) = (self.hold_monitor, self.start_hold);
-        let holding = move |id: isize| held_screen == Some(id) && held_until.is_some_and(|t| now < t);
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = if self.game { taken(&self.covered, id) } else { self.covered.contains(&id) };
@@ -2886,15 +2880,14 @@ impl App {
             let s = &self.screens[n];
             let away = full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && !self.revealed.contains(&id) && (self.near(s) || holding(id)) {
+            if away && !full && s.side == Side::Here && !self.revealed.contains(&id) && self.near(s) {
                 self.revealed.push(id);
             }
             if self.revealed.contains(&id) {
                 let busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id)
                     || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id)
                     || !matches!(self.grab, crate::input::Grab::None)
-                    || self.in_tray_menu()
-                    || holding(id);
+                    || self.in_tray_menu();
                 if full || !away || (!busy && !self.near(s)) {
                     self.revealed.retain(|x| *x != id);
                 } else {
@@ -3034,50 +3027,6 @@ impl App {
     }
     pub fn screen(&self, id: isize) -> Option<&Overlay> {
         self.screens.iter().find(|s| s.m.id == id)
-    }
-
-    /// Bring the bar up for a moment and close any panel of ours, because an external start menu
-    /// is about to be on screen instead.
-    fn reveal_for_start(&mut self, monitor: Option<isize>) {
-        if self.shown.panel.is_some() || self.shown.menu.is_some() {
-            self.close(true);
-        }
-        let monitor = monitor
-            .filter(|id| self.screen(*id).is_some())
-            .or_else(|| wins::external_start_menu_monitor().filter(|id| self.screen(*id).is_some()))
-            .or_else(|| wins::fullscreen(wins::foreground()).filter(|id| self.screen(*id).is_some()))
-            .unwrap_or_else(|| self.here());
-        if self.screen(monitor).is_some() {
-            if !self.revealed.contains(&monitor) {
-                self.revealed.push(monitor);
-            }
-            self.hold_monitor = Some(monitor);
-            self.start_hold = Some(Instant::now() + Duration::from_millis(5000));
-            self.look_around();
-        }
-    }
-
-    /// Hand the Start request to an external start menu (Start11) instead of opening our panel.
-    /// The synthetic Win key keeps our marker so Smooth's hook ignores it.
-    pub fn external_start(&mut self, monitor: Option<isize>) {
-        // Put the Win tap on the wire before touching Smooth's own surfaces; the external
-        // menu opens on the release, so UI work here must not sit in front of it.
-        smooth_platform::keys::external_start();
-        self.show_bar_for_start(monitor);
-    }
-
-    /// Physical Win was already handed straight to the external menu by the hook; show the bar.
-    pub fn show_bar_for_start(&mut self, monitor: Option<isize>) {
-        if wins::external_start_menu_monitor().is_some() {
-            self.start_wait = None;
-            self.cancel(Tick::StartReveal);
-            self.reveal_for_start(monitor);
-        } else if self.start_wait.is_none() {
-            // Let the external menu get its first frame before Smooth touches its bar. Poll
-            // briefly so the taskbar still arrives with the menu, not seconds later.
-            self.start_wait = Some(Instant::now());
-            self.after(Tick::StartReveal, 12);
-        }
     }
 
     /// Open on the game's monitor even when the cursor is on another display.
@@ -3436,15 +3385,30 @@ impl App {
             self.hand_back();
         }
     }
+    /// Step one page back in a Start menu chain; false when at the root (or not in a chain).
+    pub fn menu_back(&mut self) -> bool {
+        let Some(panel) = self.shown.menu.as_ref() else { return false };
+        let What::Menu(Menu::Stack(pages)) = &panel.what else { return false };
+        if pages.len() <= 1 {
+            return false;
+        }
+        let mut pages = pages.clone();
+        pages.pop();
+        let (monitor, x, y) = (panel.monitor, panel.from.x, panel.from.y);
+        self.open_menu(What::Menu(Menu::Stack(pages)), monitor, x, y);
+        true
+    }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.stop_tray_hover();
         self.clear_tray_menu();
         // What was asked for another menu does not belong into this one.
         jobs::DOCUMENTS.next();
-        if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
+        if let What::Menu(Menu::App(id) | Menu::One(id, _) | Menu::StartTile(smooth_core::start::Tile::App(id))) = &what {
             self.st.jumps = if self.st.cfg.bar.jumps { smooth_platform::jumps::read(id) } else { vec![] };
-            if self.st.cfg.bar.jumps && !has_recent(&self.st.jumps) && self.st.app(id).is_some() && smooth_platform::apps::opens_files(id) {
-                jobs::documents(&self.link, id.clone());
+            if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
+                if self.st.cfg.bar.jumps && !has_recent(&self.st.jumps) && self.st.app(id).is_some() && smooth_platform::apps::opens_files(id) {
+                    jobs::documents(&self.link, id.clone());
+                }
             }
         }
         if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
@@ -4083,7 +4047,7 @@ impl App {
         let g = |c: &Config| {
             let g = &c.general;
             let hides: Vec<Hide> = self.st.displays.iter().map(|d| c.bar.hide_on(&d.key)).collect();
-            let keys = (g.win_key, c.search.windows_start, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
+            let keys = (g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
             (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.backing)
         };
         if g(&was) != g(&now) {

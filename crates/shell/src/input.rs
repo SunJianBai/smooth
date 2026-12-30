@@ -251,7 +251,7 @@ impl App {
                                 Tile::App(id) => from.is_some() || !groups.holds(id),
                                 _ => from.is_some(),
                             };
-                            raisable.then(|| TileDrag { from, tile: pin.clone(), over: None, tab: None })
+                            raisable.then(|| TileDrag { from, tile: pin.clone(), over: None, place: None, cols: self.st.cfg.tiles.cols.clamp(6, 16) as u8, tab: None })
                         });
                     } else {
                         self.st.tile_drag = None;
@@ -459,7 +459,23 @@ impl App {
             }
             self.edge = edge;
         }
-        let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        let over_apps = at.is_some_and(|(x, y)| {
+            matches!(hit, Some((_, Slot::Bar(Island::Apps), _))) && self.screens[n].resting_island(&self.st, Island::Apps).is_some_and(|r| r.contains(x, y))
+        });
+        if over_apps {
+            if self.apps_hot != Some(n) {
+                if let Some(old) = self.apps_hot.replace(n) {
+                    if let Some(s) = self.screens.get_mut(old) {
+                        s.magnify(None, self.motion);
+                    }
+                }
+                self.screens[n].magnify(at, self.motion);
+            }
+        } else if let Some(old) = self.apps_hot.take() {
+            if let Some(s) = self.screens.get_mut(old) {
+                s.magnify(None, self.motion);
+            }
+        }
         win::cursor(self.pointer_cursor(n, &hit, at));
         self.point_at_tray(n, hit, at);
         if hit == self.hover {
@@ -477,9 +493,6 @@ impl App {
                 if let Slot::Bar(i) = slot {
                     self.screens[k].lift(i, false, self.motion);
                 }
-                if slot == Slot::Bar(Island::Apps) {
-                    self.screens[k].magnify(None, self.motion);
-                }
             }
         }
         if let Some((_, slot, place)) = hit {
@@ -487,8 +500,8 @@ impl App {
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(i, true, self.motion);
             }
-            if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
-                self.screens[n].magnify(at, self.motion);
+            if let (true, Some(at)) = (over_apps, at) {
+                self.screens[n].lens_to(at);
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
@@ -1217,8 +1230,6 @@ impl App {
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
-            Slide::BoxAlpha => self.set(|c| c.tiles.box_alpha = smooth_core::config::TilesCfg::BOX_ALPHA_MAX * v),
-            Slide::TileAlpha => self.set(|c| c.tiles.tile_alpha = smooth_core::config::TilesCfg::TILE_ALPHA_MAX * v),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -1243,7 +1254,7 @@ impl App {
             // The menu is centred over its button, so both sides move: twice the travel makes the held edge follow the pointer.
             let target = width + if edges.right { 2.0 * dx } else { -2.0 * dx };
             let cols = crate::views::tiles::cols_for_width(&self.st, target);
-            if cols != self.st.cfg.tiles.cols.clamp(4, 12) {
+            if cols != self.st.cfg.tiles.cols.clamp(6, 16) {
                 self.set(|c| c.tiles.cols = cols);
                 self.dirty |= topic::VIEW | topic::SEARCH;
             }
@@ -1312,27 +1323,29 @@ impl App {
             match hit {
                 Some(TileAt::Tab { group }) => {
                     if groups.group(group).is_some_and(|g| g.open) {
-                        (Some((group, gap(group, len(group)))), None)
+                        (Some((group, gap(group, len(group)))), None, None)
                     } else {
-                        (None, Some(group))
+                        (None, None, Some(group))
                     }
                 }
-                Some(TileAt::Cell { group, index, before }) => {
+                Some(TileAt::Cell { group, index, before, col, row }) => {
                     let raw = (index + usize::from(!before)).min(len(group));
-                    (Some((group, gap(group, raw))), None)
+                    (Some((group, gap(group, raw))), Some((group, col, row)), None)
                 }
-                Some(TileAt::Box { group }) => (Some((group, gap(group, len(group)))), None),
-                None => (None, None),
+                Some(TileAt::Box { group }) => (Some((group, gap(group, len(group)))), None, None),
+                None => (None, None, None),
             }
         };
         let Some(d) = self.st.tile_drag.as_mut() else { return };
-        if (d.over, d.tab) == next {
+        if (d.over, d.place, d.tab) == next {
             return;
         }
         d.over = next.0;
-        d.tab = next.1;
+        d.place = next.1;
+        d.cols = self.st.cfg.tiles.cols.clamp(6, 16) as u8;
+        d.tab = next.2;
         self.cancel(Tick::StartGroup);
-        if next.1.is_some() {
+        if next.2.is_some() {
             self.after(Tick::StartGroup, GROUP_DELAY);
         }
         self.dirty |= topic::SEARCH;
@@ -1343,7 +1356,7 @@ impl App {
             let Some(g) = self.st.tile_drag.as_ref().and_then(|d| d.tab) else { return };
             let closed = self.st.cfg.bar.start_groups.as_ref().and_then(|x| x.group(g)).is_some_and(|g| !g.open);
             if closed {
-                // A held tile over the name of a closed group opens it, as Start11 does.
+                // A held tile over the name of a closed group opens it.
                 self.set(|c| {
                     if let Some(groups) = c.bar.start_groups.as_mut() {
                         groups.open_tab(g);
@@ -1789,11 +1802,52 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
+        // A small prompt inside a menu owns the keyboard until it is submitted or left.
+        if menu && matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::UrlPrompt(_)))) {
+            if k == VK_ESCAPE {
+                self.leave_menu();
+            } else if k == VK_RETURN {
+                self.submit(Field::UrlAddress);
+                self.leave_menu();
+            } else {
+                self.edit_key(Field::UrlAddress, k, win::held(VK_CONTROL), win::held(VK_SHIFT));
+                self.dirty |= topic::EDIT;
+            }
+            return;
+        }
+        // The custom colour panel's hex/RGB box has the keyboard while its page is open.
+        let custom_color = menu
+            && match self.shown.menu.as_ref().map(|m| &m.what) {
+                Some(What::Menu(Menu::GroupCustomColor(_) | Menu::TileCustomColor(_))) => true,
+                Some(What::Menu(Menu::Stack(v))) => matches!(v.last(), Some(Menu::GroupCustomColor(_) | Menu::TileCustomColor(_))),
+                _ => false,
+            };
+        if custom_color {
+            if k == VK_ESCAPE {
+                if !self.menu_back() {
+                    self.leave_menu();
+                }
+            } else if k == VK_RETURN {
+                self.submit(Field::ColorHex);
+                if !self.menu_back() {
+                    self.leave_menu();
+                }
+            } else {
+                self.edit_key(Field::ColorHex, k, win::held(VK_CONTROL), win::held(VK_SHIFT));
+                self.dirty |= topic::EDIT;
+            }
+            return;
+        }
         let letters = self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::Letters));
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
-            VK_ESCAPE if menu => return self.leave_menu(),
+            VK_ESCAPE if menu => {
+                if !self.menu_back() {
+                    return self.leave_menu();
+                }
+                return;
+            }
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
                     self.st.drafts.remove(&Field::FolderName);
@@ -1820,6 +1874,15 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
+            VK_RIGHT if menu && self.focus_submenu() => {
+                self.key_used = true;
+                return self.press_focus(false);
+            }
+            VK_LEFT if menu => {
+                if self.menu_back() {
+                    return;
+                }
+            }
             VK_LEFT | VK_RIGHT if searching && !menu && !ctrl && !shift && self.search_side(k) => return,
             // The letters stand in rows, other menus are read down.
             VK_UP | VK_DOWN if menu && !letters => return self.step(if k == VK_UP { -1 } else { 1 }),
@@ -1938,6 +2001,13 @@ impl App {
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
+    }
+    fn focus_submenu(&self) -> bool {
+        let Some((w, slot, p)) = self.focus else { return false };
+        let Some(n) = self.index(w) else { return false };
+        self.screens[n]
+            .spot(slot, p)
+            .is_some_and(|(s, _)| matches!(&s.act, Act::Open(What::Menu(m)) if m.is_submenu()))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {
@@ -2132,20 +2202,9 @@ impl App {
             }
         };
         match k {
-            Key::WinShown => {
-                if self.st.cfg.search.windows_start {
-                    self.show_bar_for_start(None);
-                }
-            }
             Key::Language => self.look_at_keyboard(),
             Key::Win => self.start_key(),
-            Key::Search => {
-                if self.st.cfg.search.windows_start {
-                    self.external_start(None);
-                } else {
-                    toggle(self, What::Start, false);
-                }
-            }
+            Key::Search => toggle(self, What::Start, false),
             Key::System => {
                 let here = self.here();
                 if self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::System) && m.monitor == here) {

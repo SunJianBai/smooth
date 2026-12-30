@@ -52,7 +52,7 @@ fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
 /// The same as a list.
 fn rows(st: &State) -> Vec<Row> {
     let apps: Vec<(&str, &str)> = listed(st).iter().map(|a| (a.name.as_str(), if st.cfg.search.folders { a.folder.as_str() } else { "" })).collect();
-    applist::rows(&apps, &st.open_folders)
+    applist::rows_with(&apps, &st.open_folders, &smooth_platform::apps::initial)
 }
 fn row_height(r: &Row) -> f32 {
     if matches!(r, Row::Letter(_)) {
@@ -65,7 +65,7 @@ fn row_height(r: &Row) -> f32 {
 pub fn letters(st: &State) -> Vec<(char, f32)> {
     let mut y = pins_height(st, usize::MAX) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
-        AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
+        AppsAs::Grid => applist::letters_with(listed(st).iter().map(|a| a.name.as_str()), &smooth_platform::apps::initial).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
         AppsAs::List => {
             let mut out = vec![];
             for r in rows(st) {
@@ -485,7 +485,7 @@ fn list(ui: &mut Ui, mut a: Rect) {
     }
 }
 
-fn results(ui: &mut Ui, mut a: Rect) {
+pub fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
     for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
@@ -498,13 +498,58 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
     a.cut_bottom(12.0);
+    if st.cfg.tiles.show_search_filter_icons && !st.results.is_empty() {
+        let bar = a.cut_top(34.0);
+        let cats: [(&str, Option<&str>); 8] = [
+            ("All", None),
+            ("App", Some("App")),
+            ("File", Some("File")),
+            ("Folder", Some("Folder")),
+            ("Settings", Some("Settings")),
+            ("Web", Some("Web")),
+            ("Command", Some("Command")),
+            ("Open window", Some("Open window")),
+        ];
+        let mut x = bar.x;
+        for (idx, (label_key, _)) in cats.iter().enumerate() {
+            let label = if idx == 0 { tr("All") } else { tr(label_key) };
+            let on = st.search_filter == idx;
+            let w = ui.p.measure(label, 12.0, 500) + 22.0;
+            let chip = rect(x, bar.y + 3.0, w, 26.0);
+            if on {
+                ui.p.fill(chip, 13.0, c.accent.alpha(0.24));
+            }
+            let s = ui.spot(chip, label, 11.0, Act::SearchFilter(idx));
+            s.role = Role::Radio(on);
+            ui.center(label, chip, 12.0, 500, if on { c.text } else { c.dim });
+            x += w + 6.0;
+            if x > bar.right() {
+                break;
+            }
+        }
+        a.cut_top(8.0);
+    }
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);
     if st.results.is_empty() {
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
         return;
     }
-    for (i, h) in st.results.iter().take(ROWS).enumerate() {
+    let kind_for = |n: usize| match n {
+        1 => Some(tr("App")),
+        2 => Some(tr("File")),
+        3 => Some(tr("Folder")),
+        4 => Some(tr("Settings")),
+        5 => Some(tr("Web")),
+        6 => Some(tr("Command")),
+        7 => Some(tr("Open window")),
+        _ => None,
+    };
+    let kind_want = kind_for(st.search_filter);
+    for (i, h) in st.results.iter().enumerate().filter(|(_, h)| match kind_want {
+        None => true,
+        Some(k) => h.kind == k || (k == tr("App") && h.kind == tr("Game")),
+    }).take(ROWS) {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {

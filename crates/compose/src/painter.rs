@@ -371,6 +371,54 @@ fn r(v: Rect) -> D2D_RECT_F {
 fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
+/// Add one clockwise rounded rectangle to a geometry sink.
+unsafe fn round_contour(s: &ID2D1GeometrySink, q: D2D_RECT_F, rad: f32) {
+    let rad = rad.min((q.right - q.left) / 2.0).min((q.bottom - q.top) / 2.0).max(0.0);
+    unsafe {
+        s.BeginFigure(v2(q.left + rad, q.top), D2D1_FIGURE_BEGIN_FILLED);
+        s.AddLine(v2(q.right - rad, q.top));
+        if rad > 0.0 {
+            s.AddArc(&D2D1_ARC_SEGMENT {
+                point: v2(q.right, q.top + rad),
+                size: D2D_SIZE_F { width: rad, height: rad },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+        }
+        s.AddLine(v2(q.right, q.bottom - rad));
+        if rad > 0.0 {
+            s.AddArc(&D2D1_ARC_SEGMENT {
+                point: v2(q.right - rad, q.bottom),
+                size: D2D_SIZE_F { width: rad, height: rad },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+        }
+        s.AddLine(v2(q.left + rad, q.bottom));
+        if rad > 0.0 {
+            s.AddArc(&D2D1_ARC_SEGMENT {
+                point: v2(q.left, q.bottom - rad),
+                size: D2D_SIZE_F { width: rad, height: rad },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+        }
+        s.AddLine(v2(q.left, q.top + rad));
+        if rad > 0.0 {
+            s.AddArc(&D2D1_ARC_SEGMENT {
+                point: v2(q.left + rad, q.top),
+                size: D2D_SIZE_F { width: rad, height: rad },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+        }
+        s.EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+}
 
 impl<'a> Painter<'a> {
     pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
@@ -453,6 +501,21 @@ impl<'a> Painter<'a> {
         let q = radius.min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b) }
+        }
+    }
+    /// Two rounded rectangles painted as a single shape, so where they overlap a translucent colour is laid down once.
+    pub fn fill_pair(&self, one: Rect, r1: f32, two: Rect, r2: f32, col: Color) {
+        if col.a <= 0.0 || one.w <= 0.0 || one.h <= 0.0 || two.w <= 0.0 || two.h <= 0.0 {
+            return;
+        }
+        let (one, two) = (self.at(one), self.at(two));
+        let g = self.path(|s| unsafe {
+            let _ = s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            round_contour(s, r(one), r1);
+            round_contour(s, r(two), r2);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
         }
     }
     pub fn fill_gradient(&self, a: Rect, radius: f32, stops: &[(f32, Color)], horizontal: bool) {

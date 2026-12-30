@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine, TilesCfg};
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
@@ -11,6 +11,7 @@ use smooth_core::start::{Pin, Tile};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 use smooth_platform::stats::{may_end, Process};
+use crate::views::tiles::rail_place;
 use smooth_platform::util;
 
 struct Item {
@@ -43,6 +44,26 @@ pub fn ending(st: &State, p: &Process) -> String {
 /// What can be done with a program from a list of the hungriest: nothing with most of what belongs to Windows.
 pub fn program(p: &Process) -> Option<Act> {
     p.exe.contains('\\').then(|| Act::Open(What::Menu(Menu::Program(p.clone()))))
+}
+/// The name of a location in the far-left rail.
+fn rail_label(id: &str) -> String {
+    match id {
+        "documents" => tr("Documents").into(),
+        "downloads" => tr("Downloads").into(),
+        "pictures" => tr("Pictures").into(),
+        "command" => tr("Command prompt").into(),
+        "control" => tr("Control Panel").into(),
+        "settings" => tr("Settings").into(),
+        "run" => tr("Run").into(),
+        "all_apps" => tr("All apps").into(),
+        "this_pc" => tr("This PC").into(),
+        "music" => tr("Music").into(),
+        "terminal" => tr("Terminal").into(),
+        "windows_update" => tr("Windows Update").into(),
+        "explorer" => tr("File Explorer").into(),
+        "|" => tr("Separator").into(),
+        _ => id.to_string(),
+    }
 }
 fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
@@ -110,162 +131,440 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::StartApp(id) => {
-            let [run, pins, gone] = search::with_app(st, id);
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
-            v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            let mut v = vec![
+                i(g::PIN, tr("Pin to Start"), Act::Open(What::Menu(Menu::PinToGroups(id.clone())))),
+                i(g::MORE, tr("More"), Act::Open(What::Menu(Menu::AppMore(id.clone())))),
+            ];
+            if matches!(st.app(id).map(|a| &a.remove), Some(Remove::Entry(_) | Remove::Package(_) | Remove::Steam(_))) {
+                v.push(bad(g::DELETE, tr("Uninstall"), Act::Open(What::Menu(Menu::Uninstall(id.clone())))));
+            }
             v.push(None);
-            let start = st.start_pins();
-            if let Some(f) = st.start_folder().filter(|f| f.apps.contains(id)) {
-                v.push(i(g::BACK, tr("Move out of folder"), Act::MoveOut(f.id, id.clone())));
-            } else if let Some(next) = start.neighbour(id) {
-                // What dragging does, for the keyboard.
-                v.extend(start.folders().take(4).map(|f| i(g::FOLDER, &tr("Move to {}").replacen("{}", &f.name, 1), Act::Group(id.clone(), Tile::Folder(f.id)))));
-                v.push(i(g::ADD, &tr("New folder with {}").replacen("{}", &st.app_name(next), 1), Act::Group(id.clone(), Tile::App(next.into()))));
+            let toggles = |v: &mut Vec<Option<Item>>| {
+                let row = |label: &str, on: bool, act: Act| Some(Item { glyph: if on { g::CHECK } else { NONE }, label: label.into(), act, bad: false });
+                v.push(row(tr("Show suggested apps"), st.cfg.tiles.show_suggested, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_suggested ^= true))));
+                v.push(row(tr("Show recently installed apps"), st.cfg.tiles.show_recent_installed, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_recent_installed ^= true))));
+                v.push(row(tr("Enable all app search"), st.cfg.search.all_apps, Act::Set(std::rc::Rc::new(|c: &mut Config| c.search.all_apps ^= true))));
+                v.push(row(tr("Show flat list without folders"), st.cfg.tiles.hide_folders_in_all_apps, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.hide_folders_in_all_apps ^= true))));
+                v.push(row(tr("Show hidden items list"), st.cfg.tiles.show_hidden_items, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_hidden_items ^= true))));
+            };
+            toggles(&mut v);
+            v
+        }
+        Menu::AppListSettings => {
+            let mut v = vec![];
+            let row = |label: &str, on: bool, act: Act| Some(Item { glyph: if on { g::CHECK } else { NONE }, label: label.into(), act, bad: false });
+            v.push(row(tr("Show suggested apps"), st.cfg.tiles.show_suggested, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_suggested ^= true))));
+            v.push(row(tr("Show recently installed apps"), st.cfg.tiles.show_recent_installed, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_recent_installed ^= true))));
+            v.push(row(tr("Enable all app search"), st.cfg.search.all_apps, Act::Set(std::rc::Rc::new(|c: &mut Config| c.search.all_apps ^= true))));
+            v.push(row(tr("Show flat list without folders"), st.cfg.tiles.hide_folders_in_all_apps, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.hide_folders_in_all_apps ^= true))));
+            v.push(row(tr("Show hidden items list"), st.cfg.tiles.show_hidden_items, Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.show_hidden_items ^= true))));
+            v
+        }
+        Menu::AppMore(id) => {
+            let mut v = vec![];
+            let pinned = st.pins().iter().any(|p| p == id);
+            v.push(if pinned { i(g::UNPIN, tr("Unpin from taskbar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to taskbar"), Act::Pin(id.clone())) });
+            if !id.starts_with("steam:") {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
             }
-            if st.tiles() {
-                if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
-                    let tile = Tile::App(id.clone());
-                    if let Some(g) = groups.list.iter().find(|g| g.pins.contains(id)) {
-                        let large = g.pins.0.iter().any(|p| matches!(p, Pin::Large { app } if app == id));
-                        v.push(i(g::MORE, if large { tr("Make small") } else { tr("Make large") }, Act::ResizeTile(g.id, tile.clone())));
-                        if groups.list.len() > 1 {
-                            let base = tr("Move to {}");
-                            v.extend(groups.list.iter().filter(|to| to.id != g.id).map(|to| i(g::FOLDER, &base.replacen("{}", &to.name, 1), Act::MoveTile(g.id, tile.clone(), to.id))));
-                        }
+            if st.app(id).is_some_and(|a| !a.target.is_empty()) {
+                v.push(i(g::LINK, tr("Create shortcut on desktop"), Act::ShortcutDesktop(id.clone())));
+            }
+            v.push(i(g::HIDE, tr("Hide from apps"), Act::HideApp(id.clone())));
+            v
+        }
+        Menu::PinToGroups(id) => {
+            let mut v = vec![];
+            let app = id.clone();
+            v.push(i(g::ADD, tr("To new group"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                if let Some(gs) = c.bar.start_groups.as_mut() {
+                    let gid = gs.new_group(&tr("Group"));
+                    if let Some(g) = gs.group_mut(gid) {
+                        g.pins.set_pin(&app, true);
                     }
+                    gs.open_tab(gid);
                 }
-            }
-            v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
-            if st.cfg.search.all_apps && !start.contains(id) {
-                let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
-                let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| if hidden { c.search.hidden.retain(|x| *x != k) } else { c.search.hidden.push(k.clone()) }));
-                v.push(if hidden { i(g::APPS, tr("Show again"), act) } else { i(g::HIDE, tr("Hide from Start"), act) });
-            }
-            if !gone.is_empty() {
-                v.push(None);
-                v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }))));
+            if let Some(gs) = st.cfg.bar.start_groups.as_ref() {
+                for g in &gs.list {
+                    let gid = g.id;
+                    let app = id.clone();
+                    let has = g.pins.contains(id);
+                    v.push(i(if has { g::CHECK } else { NONE }, &g.name, Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                        if let Some(g) = c.bar.start_groups.as_mut().and_then(|gs| gs.group_mut(gid)) {
+                            g.pins.set_pin(&app, true);
+                            g.places = None;
+                        }
+                    }))));
+                }
             }
             v
         }
+        Menu::Stack(..) | Menu::UrlPrompt(_) => vec![],
         Menu::Letters => vec![],
         Menu::StartFolder(id) => {
-            vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id)), i(g::APPS, tr("Ungroup"), Act::Ungroup(*id))]
+            let mut v = vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id))];
+            if st.cfg.bar.start_groups.as_ref().and_then(|g| g.folder(*id)).is_some_and(|f| !f.apps.is_empty()) {
+                v.push(i(g::WINDOW, tr("Launch all in folder"), Act::LaunchFolder(*id)));
+            }
+            v.push(i(g::FOLDER, tr("Change folder"), Act::ChangeFolder(*id)));
+            v.push(i(g::REFRESH, tr("Reload contents"), Act::ReloadFolder(*id)));
+            v.push(i(g::APPS, tr("Ungroup"), Act::Ungroup(*id)));
+            v
         }
         Menu::StartTile(tile) => {
             let mut v = vec![];
             let groups = st.cfg.bar.start_groups.as_ref();
-            let here = groups.and_then(|g| g.list.iter().find(|g| match tile {
-                Tile::App(id) => g.pins.contains(id),
-                Tile::Folder(id) => g.pins.folder(*id).is_some(),
-                Tile::Url(id) => g.pins.0.iter().any(|p| matches!(p, Pin::Url(u) if u.id == *id)),
-            }));
-            match tile {
-                Tile::Url(id) => {
-                    if let Some(u) = st.start_url_of(*id) {
-                        v.push(i(g::WINDOW, tr("Open"), Act::Url(u.url.clone())));
-                        v.push(i(g::EDIT, tr("Rename"), Act::EditUrl(*id)));
-                        v.push(i(g::COPY, tr("Copy the address"), Act::Copy(u.url.clone())));
-                    }
-                }
-                Tile::App(id) => v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))),
-                Tile::Folder(id) => {
-                    v.push(i(g::FOLDER, tr("Open folder"), Act::StartTile(tile.clone())));
-                    v.push(i(g::EDIT, tr("Rename"), Act::EditFolder(*id)));
+            let here = groups.and_then(|g| {
+                let holds = |gr: &smooth_core::start::TileGroup| match tile {
+                    Tile::App(id) => gr.pins.contains(id),
+                    Tile::Folder(id) => gr.pins.folder(*id).is_some(),
+                    Tile::Url(id) => gr.pins.0.iter().any(|p| matches!(p, Pin::Url(u) if u.id == *id)),
+                };
+                g.list.iter().find(|gr| gr.open && holds(gr)).or_else(|| g.list.iter().find(|gr| holds(gr)))
+            });
+            let Tile::App(id) = tile else { return vec![] };
+            v.push(i(g::UNPIN, tr("Unpin from Start menu"), Act::StartPin(id.clone(), false)));
+            let gid = here.map_or(0, |g| g.id);
+            v.push(i(g::MORE, tr("Resize"), Act::Open(What::Menu(Menu::TileResize(gid, tile.clone())))));
+            v.push(i(g::PICTURE, tr("Icon"), Act::Open(What::Menu(Menu::TileIcon(tile.clone())))));
+            let tk = tile.key();
+            let cur = st.cfg.tiles.labels.get(&tk).cloned().unwrap_or_else(|| st.app(id).map(|a| a.name.clone()).unwrap_or_else(|| id.clone()));
+            v.push(i(g::EDIT, tr("Rename…"), Act::EditTile(tk, cur)));
+            v.push(i(g::MORE, tr("More"), Act::Open(What::Menu(Menu::TileMore(tile.clone())))));
+            if matches!(st.app(id).map(|a| &a.remove), Some(Remove::Entry(_) | Remove::Package(_) | Remove::Steam(_))) {
+                v.push(bad(g::DELETE, tr("Uninstall"), Act::Open(What::Menu(Menu::Uninstall(id.clone())))));
+            }
+            if let Some(g) = here {
+                v.push(i(g::SETTINGS, tr("Group settings"), Act::Open(What::Menu(Menu::TileGroup(g.id)))));
+            }
+            let id = match tile { Tile::App(id) => id, _ => unreachable!() };
+            let most = (((ctx.h - 480.0) / ROW) as usize).clamp(3, 10);
+            let tasks: Vec<_> = jumps::fit(&st.jumps, most, &[])
+                .into_iter()
+                .filter(|g| g.title.is_empty())
+                .flat_map(|g| g.jumps)
+                .collect();
+            if !tasks.is_empty() {
+                v.push(None);
+                v.push(i(QUESTION, tr("Tasks"), Act::None));
+                for j in tasks {
+                    let act = if j.exe.is_empty() { Act::Document(id.clone(), j.args.clone()) } else { Act::Jump(j.exe.clone(), j.args.clone()) };
+                    v.push(i(g::RIGHT, &j.label, act));
                 }
             }
-            if let (Some(g), Some(groups)) = (here, groups) {
-                if let Tile::App(id) = tile {
-                    let large = g.pins.0.iter().any(|p| matches!(p, Pin::Large { app } if app == id));
-                    v.push(i(g::MORE, if large { tr("Make small") } else { tr("Make large") }, Act::ResizeTile(g.id, tile.clone())));
-                }
-                if groups.list.len() > 1 {
-                    let base = tr("Move to {}");
-                    v.push(None);
-                    v.extend(groups.list.iter().filter(|to| to.id != g.id).map(|to| i(g::FOLDER, &base.replacen("{}", &to.name, 1), Act::MoveTile(g.id, tile.clone(), to.id))));
-                }
-                v.push(None);
-                match tile {
-                    Tile::App(id) => v.push(bad(g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.clone(), false))),
-                    Tile::Folder(id) => v.push(bad(g::UNPIN, tr("Ungroup"), Act::Ungroup(*id))),
-                    Tile::Url(id) => {
-                        let id = *id;
-                        v.push(bad(g::DELETE, tr("Remove from Start"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
-                            if let Some(groups) = c.bar.start_groups.as_mut() {
-                                for g in &mut groups.list {
-                                    g.pins.0.retain(|p| !matches!(p, Pin::Url(u) if u.id == id));
-                                }
-                            }
-                        }))));
+            v
+        }
+        Menu::TileMore(tile) => {
+            let Tile::App(id) = tile else { return vec![] };
+            let mut v = vec![];
+            let pinned = st.pins().iter().any(|p| p == id);
+            v.push(if pinned { i(g::UNPIN, tr("Unpin from taskbar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to taskbar"), Act::Pin(id.clone())) });
+            if !id.starts_with("steam:") {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
+            }
+            if let Some(app) = st.app(id).filter(|a| !a.target.is_empty()) {
+                v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(app.target.clone())));
+                v.push(i(g::LINK, tr("Create shortcut on desktop"), Act::ShortcutDesktop(id.clone())));
+            }
+            v
+        }
+        Menu::TileResize(gid, tile) => {
+            let gid = *gid;
+            let tile = tile.clone();
+            let cur = st
+                .cfg
+                .bar
+                .start_groups
+                .as_ref()
+                .and_then(|gs| gs.group(gid))
+                .and_then(|g| g.pins.0.iter().find(|p| p.matches(&tile)))
+                .map_or(0, |p| match p {
+                    Pin::Medium { .. } => 1,
+                    Pin::Wide { .. } => 2,
+                    Pin::Large { .. } => 3,
+                    _ => 0,
+                });
+            let mut v = vec![];
+            for (size, label) in [(0u8, tr("Small")), (1, tr("Medium")), (2, tr("Wide")), (3, tr("Large"))] {
+                let t = tile.clone();
+                v.push(i(if cur == size { g::CHECK } else { NONE }, label, Act::ResizeTileTo(gid, t, size)));
+            }
+            v
+        }
+        Menu::TileIcon(tile) => {
+            let tk = tile.key();
+            let imgkey = format!("tileimg:{tk}");
+            let has_img = st.cfg.bar.icons.contains_key(&imgkey);
+            let stretched = st.cfg.tiles.tile_stretched.contains(&tk);
+            let set_stretch = {
+                let tk = tk.clone();
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if !c.tiles.tile_stretched.remove(&tk) {
+                        c.tiles.tile_stretched.insert(tk.clone());
                     }
-                }
+                }))
+            };
+            let reset = {
+                let tk = tk.clone();
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    c.bar.icons.remove(&format!("tileimg:{tk}"));
+                    c.tiles.tile_colors.remove(&tk);
+                    c.tiles.tile_stretched.remove(&tk);
+                }))
+            };
+            let mut v = vec![
+                i(g::BRUSH, tr("Colour"), Act::Open(What::Menu(Menu::TilePalette(tile.clone())))),
+                i(g::SLIDERS, tr("Transparency"), Act::Open(What::Menu(Menu::TileAlpha(tile.clone())))),
+            ];
+            if has_img {
+                v.push(i(g::PICTURE, tr("Pick custom tile image..."), Act::ChooseIcon(imgkey)));
+                v.push(i(if stretched { g::CHECK } else { NONE }, tr("Stretch to fill"), set_stretch));
+                v.push(i(g::RESTART, tr("Reset to default"), reset));
+            } else {
+                v.push(i(g::PICTURE, tr("Pick custom tile image..."), Act::ChooseIcon(imgkey)));
             }
             v
         }
         Menu::TileGroup(id) => {
             let gid = *id;
-            let mut v = vec![
-                i(g::WINDOW, tr("Open tab"), Act::TileTab(gid)),
+            let reset_group = gid;
+            vec![
                 i(g::EDIT, tr("Rename"), Act::EditGroup(gid)),
-                i(g::ADD, tr("New tab"), Act::NewTab(gid)),
-                i(g::ADD, tr("New group"), Act::NewGroup),
-                i(g::GLOBE, tr("Web page"), Act::NewUrl(gid)),
-                i(g::ADD, tr("Add file…"), Act::AddTiles(gid)),
-            ];
-            if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
-                let g = groups.group(gid);
-                let tabs: Vec<u32> = match g.and_then(|g| g.bed) {
-                    Some(bed) => groups.list.iter().filter(|x| x.bed == Some(bed)).map(|x| x.id).collect(),
-                    None => g.map_or(vec![], |g| vec![g.id]),
-                };
-                if tabs.len() > 1 {
-                    let k = tabs.iter().position(|x| *x == gid).unwrap_or(0);
-                    v.push(None);
-                    if k > 0 {
-                        v.push(i(g::LEFT, tr("Move tab left"), Act::MoveTab(gid, -1)));
+                i(g::ADD, tr("New"), Act::Open(What::Menu(Menu::GroupNew(gid)))),
+                i(g::DELETE, tr("Delete"), Act::Open(What::Menu(Menu::GroupDelete(gid)))),
+                i(g::BRUSH, tr("Appearance"), Act::Open(What::Menu(Menu::GroupAppearance(gid)))),
+                i(g::WINDOW, tr("Move"), Act::Open(What::Menu(Menu::GroupMove(gid)))),
+                i(g::MORE, tr("Group widths"), Act::Open(What::Menu(Menu::GroupWidths(gid)))),
+                i(g::REFRESH, tr("Refresh icons"), Act::RefreshIcons),
+                i(g::REFRESH, tr("Reset icon positions"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|g| g.group_mut(reset_group)) {
+                        g.places = None;
                     }
-                    if k + 1 < tabs.len() {
-                        v.push(i(g::RIGHT, tr("Move tab right"), Act::MoveTab(gid, 1)));
-                    }
-                    v.push(i(g::BACK, tr("Detach tab from tab group"), Act::DetachTab(gid)));
-                    v.push(bad(g::DELETE, tr("Delete tab"), Act::RemoveTab(gid)));
-                }
-                v.push(None);
-                v.push(i(g::APPS, tr("Resort group A to Z"), Act::SortGroup(gid)));
-                v.push(i(g::MORE, tr("Resize all tiles"), Act::ResizeAll(gid)));
-                if let Some(at) = groups.list.iter().position(|g| g.id == gid) {
-                    if at > 0 {
-                        v.push(i(g::LEFT, tr("Move group left"), Act::MoveGroup(gid, -1)));
-                    }
-                    if at + 1 < groups.list.len() {
-                        v.push(i(g::RIGHT, tr("Move group right"), Act::MoveGroup(gid, 1)));
-                    }
-                }
-                if groups.list.len() > 1 {
-                    v.push(None);
-                    v.push(bad(g::DELETE, tr("Remove group"), Act::RemoveGroup(gid)));
-                }
-            }
-            // The colour of the box, as in the settings of a group of Start11.
-            let gid = *id;
-            let paint = |hue: Option<u32>| -> Act {
-                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
-                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|g| g.group_mut(gid)) {
-                        g.color = hue.map(|h| 0xff000000 | (h & 0xffffff));
-                    }
-                }))
-            };
-            v.push(None);
-            v.push(i(g::BRUSH, tr("Group color"), paint(None)));
-            for (name, hue) in [("Blue", 0x3b82f6), ("Green", 0x22c55e), ("Orange", 0xf59e0b), ("Red", 0xef4444), ("Purple", 0xa855f7), ("Teal", 0x14b8a6), ("Gray", 0x64748b)] {
-                v.push(i(g::BRUSH, tr(name), paint(Some(hue))));
+                }))),
+            ]
+        }
+        Menu::GroupNew(gid) => {
+            let gid = *gid;
+            vec![
+                i(g::ADD, tr("Group"), Act::Open(What::Menu(Menu::GroupNewGroups(gid)))),
+                i(g::ADD, tr("Tab"), Act::Open(What::Menu(Menu::GroupNewTabs(gid)))),
+                None,
+                i(g::ADD, tr("Pin file..."), Act::AddTiles(gid)),
+                i(g::FOLDER, tr("Pin folder..."), Act::AddFolderTile(gid)),
+                i(g::GLOBE, tr("Pin website..."), Act::NewUrl(gid)),
+            ]
+        }
+        Menu::GroupNewGroups(gid) => {
+            let gid = *gid;
+            vec![
+                i(g::ADD, tr("Add group"), Act::NewGroup),
+                i(g::FOLDER, tr("Add folder as group"), Act::Open(What::Menu(Menu::GroupFolderAs(gid, false)))),
+            ]
+        }
+        Menu::GroupNewTabs(gid) => {
+            let gid = *gid;
+            vec![
+                i(g::ADD, tr("Add blank tab"), Act::NewTab(gid)),
+                i(g::FOLDER, tr("Add a folder as tab"), Act::Open(What::Menu(Menu::GroupFolderAs(gid, true)))),
+            ]
+        }
+        Menu::GroupFolderAs(gid, tab) => {
+            let gid = *gid;
+            let tab = *tab;
+            vec![i(g::FOLDER, tr("Add folder..."), if tab { Act::AddFolderTab(gid) } else { Act::AddFolderGroup(gid) })]
+        }
+        Menu::GroupDelete(gid) => {
+            let gid = *gid;
+            let multi = st.cfg.bar.start_groups.as_ref().is_some_and(|gs| {
+                let tabs = gs.group(gid).and_then(|g| g.bed).map_or(1, |b| gs.list.iter().filter(|x| x.bed == Some(b)).count());
+                tabs > 1
+            });
+            let mut v = vec![bad(g::DELETE, tr("Delete group and all tabs"), Act::DeleteGroupTabs(gid))];
+            if multi {
+                v.push(bad(g::DELETE, tr("Delete this tab"), Act::RemoveTab(gid)));
             }
             v
         }
+        Menu::GroupMove(gid) => {
+            let gid = *gid;
+            let mut v = vec![];
+            if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
+                let tabs: Vec<u32> = match groups.group(gid).and_then(|g| g.bed) {
+                    Some(bed) => groups.list.iter().filter(|x| x.bed == Some(bed)).map(|x| x.id).collect(),
+                    None => vec![gid],
+                };
+                let k = tabs.iter().position(|x| *x == gid).unwrap_or(0);
+                let multi = tabs.len() > 1;
+                v.push(i(if multi && k > 0 { g::LEFT } else { NONE }, tr("Move tab left"), if multi && k > 0 { Act::MoveTab(gid, -1) } else { Act::None }));
+                v.push(i(if multi && k + 1 < tabs.len() { g::RIGHT } else { NONE }, tr("Move tab right"), if multi && k + 1 < tabs.len() { Act::MoveTab(gid, 1) } else { Act::None }));
+                v.push(i(if multi { g::BACK } else { NONE }, tr("Detach tab from tab group"), if multi { Act::DetachTab(gid) } else { Act::None }));
+            }
+            v
+        }
+        Menu::GroupAppearance(gid) => {
+            let gid = *gid;
+            let group = st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(gid));
+            let has_color = group.and_then(|g| g.color).is_some();
+            let shadows = group.and_then(|g| g.text_shadows).unwrap_or(false);
+            let invert = group.and_then(|g| g.invert_text).unwrap_or(false);
+            let hide_text = group.and_then(|g| g.hide_text).unwrap_or(false);
+            let multi = group.and_then(|g| g.bed).is_some_and(|b| st.cfg.bar.start_groups.as_ref().is_some_and(|gs| gs.list.iter().filter(|x| x.bed == Some(b)).count() > 1));
+            let toggle = |on: bool, set: fn(&mut smooth_core::start::TileGroup, bool)| -> Act {
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|ga| ga.group_mut(gid)) {
+                        set(g, !on);
+                    }
+                }))
+            };
+            vec![
+                i(g::BRUSH, tr("Group colour"), Act::Open(What::Menu(Menu::GroupPalette(gid)))),
+                i(g::BRUSH, tr("Transparency"), if has_color { Act::Open(What::Menu(Menu::GroupAlpha(gid))) } else { Act::None }),
+                i(g::MORE, if multi { tr("Current tab row count") } else { tr("Group row count") }, Act::Open(What::Menu(Menu::GroupRows(gid)))),
+                None,
+                i(if shadows { g::CHECK } else { NONE }, tr("Enable text shadows"), toggle(shadows, |g, v| g.text_shadows = Some(v))),
+                i(if invert { g::CHECK } else { NONE }, tr("Invert text colour"), toggle(invert, |g, v| g.invert_text = Some(v))),
+                i(if hide_text { g::CHECK } else { NONE }, tr("Hide icon text"), toggle(hide_text, |g, v| g.hide_text = Some(v))),
+            ]
+        }
+        Menu::GroupAlpha(gid) => {
+            let gid = *gid;
+            let now = st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(gid)).and_then(|g| g.color).map_or(0.2, |c| ((c >> 24) & 0xff) as f32 / 255.0);
+            let set = |alpha: f32| -> Act {
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|gs| gs.group_mut(gid)) {
+                        if let Some(col) = g.color {
+                            g.color = Some((a << 24) | (col & 0x00ff_ffff));
+                        }
+                    }
+                }))
+            };
+            [
+                ("Solid", 1.0f32),
+                ("10%", 0.9),
+                ("20%", 0.8),
+                ("33%", 0.67),
+                ("50%", 0.5),
+                ("66%", 0.34),
+                ("80%", 0.2),
+                ("90%", 0.1),
+            ]
+            .into_iter()
+            .map(|(label, alpha)| i(if (now - alpha).abs() < 0.025 { g::CHECK } else { NONE }, tr(label), set(alpha)))
+            .collect()
+        }
+        Menu::TileAlpha(tile) => {
+            let tk = tile.key();
+            let now = st.cfg.tiles.tile_colors.get(&tk).map_or(1.0, |c| ((c >> 24) & 0xff) as f32 / 255.0);
+            let mut v = vec![];
+            for (label, alpha) in [("Solid", 1.0f32), ("10%", 0.9), ("20%", 0.8), ("33%", 0.67), ("50%", 0.5), ("66%", 0.34), ("80%", 0.2), ("90%", 0.1)] {
+                let tk = tk.clone();
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    let base = c.tiles.tile_colors.get(&tk).copied().unwrap_or(0x00ff_ffff);
+                    c.tiles.tile_colors.insert(tk.clone(), (a << 24) | (base & 0x00ff_ffff));
+                }));
+                v.push(i(if (now - alpha).abs() < 0.025 { g::CHECK } else { NONE }, tr(label), act));
+            }
+            v
+        }
+        Menu::GroupPalette(_) | Menu::GroupCustomColor(_) | Menu::TilePalette(_) | Menu::TileCustomColor(_) => vec![],
+        Menu::RailItem(index) => {
+            let index = *index;
+            let items = st.cfg.tiles.rail_items();
+            let mut v = vec![];
+            if let Some(id) = items.get(index).filter(|id| id.as_str() != "|") {
+                let (_, label, act) = rail_place(st, id);
+                v.push(i(g::WINDOW, &label, act));
+                v.push(None);
+            }
+            v.push(bad(g::DELETE, tr("Remove from this list"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                let mut list = c.tiles.rail_items();
+                if index < list.len() {
+                    list.remove(index);
+                    c.tiles.rail = Some(list);
+                }
+            }))));
+            v
+        }
+        Menu::RailAdd => {
+            let now = st.cfg.tiles.rail_items();
+            let mut v = vec![];
+            for id in TilesCfg::RAIL_ALL {
+                if !now.iter().any(|x| x == id) {
+                    let id = id.to_string();
+                    let label = rail_label(&id);
+                    v.push(i(g::ADD, &label, Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                        let mut list = c.tiles.rail_items();
+                        if !list.contains(&id) {
+                            list.push(id.clone());
+                            c.tiles.rail = Some(list);
+                        }
+                    }))));
+                }
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.push(i(g::REFRESH, tr("Reset default"), Act::Set(std::rc::Rc::new(|c: &mut Config| c.tiles.rail = None))));
+            v
+        }
+        Menu::RailUser => {
+            let hide_user = st.cfg.tiles.rail_hide_user;
+            let picture = st.cfg.tiles.rail_user_picture;
+            vec![
+                i(if hide_user { g::CHECK } else { NONE }, tr("Hide username and icon from menu"), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.tiles.rail_hide_user ^= true))),
+                i(if picture { g::CHECK } else { NONE }, tr("Show user picture"), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.tiles.rail_user_picture ^= true))),
+            ]
+        }
+        Menu::GroupRows(gid) => {
+            let gid = *gid;
+            let now = st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(gid)).and_then(|g| g.rows);
+            let set = |to: Option<u8>| -> Act {
+                Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|ga| ga.group_mut(gid)) {
+                        g.rows = to;
+                        g.places = None;
+                    }
+                }))
+            };
+            let mut v = vec![i(if now.is_none() { g::CHECK } else { NONE }, tr("Automatic"), set(None))];
+            for n in (1u8..=10).chain([12, 14, 16, 18, 20]) {
+                let label = if n == 1 { tr("1 row").to_string() } else { tr("{} rows").replacen("{}", &n.to_string(), 1) };
+                v.push(i(if now == Some(n) { g::CHECK } else { NONE }, &label, set(Some(n))));
+            }
+            v
+        }
+        Menu::GroupWidths(gid) => {
+            let gid = *gid;
+            let now = st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(gid)).map_or(st.cfg.tiles.cols as u8, |g| g.width.unwrap_or(st.cfg.tiles.cols as u8));
+            [6u8, 8, 10, 12, 14, 16]
+                .into_iter()
+                .map(|n| {
+                    let label = tr("{} small icons wide").replacen("{}", &n.to_string(), 1);
+                    i(if now == n { g::CHECK } else { NONE }, &label, Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                        if let Some(gs) = c.bar.start_groups.as_mut() {
+                            gs.set_width(gid, n);
+                        }
+                    })))
+                })
+                .collect()
+        }
         Menu::TileBlank => {
-            let mut v = vec![i(g::ADD, tr("New group"), Act::NewGroup)];
-            if let Some(g) = st.tile_group() {
-                v.push(i(g::GLOBE, tr("Web page"), Act::NewUrl(g.id)));
-                v.push(i(g::ADD, tr("Add file…"), Act::AddTiles(g.id)));
+            let gid = st.tile_group().map(|g| g.id).or_else(|| st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.list.first().map(|g| g.id)));
+            let mut v = vec![];
+            if let Some(gid) = gid {
+                v.push(i(g::ADD, tr("New"), Act::Open(What::Menu(Menu::GroupNew(gid)))));
+                v.push(i(g::REFRESH, tr("Refresh icons"), Act::RefreshIcons));
+                let reset = gid;
+                v.push(i(g::REFRESH, tr("Reset icon positions"), Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                    if let Some(g) = c.bar.start_groups.as_mut().and_then(|g| g.group_mut(reset)) {
+                        g.places = None;
+                    }
+                }))));
+            } else {
+                v.push(i(g::ADD, tr("New group"), Act::NewGroup));
             }
             v
         }
@@ -557,7 +856,197 @@ fn row_height(ctx: Ctx, items: &[Option<Item>]) -> f32 {
     (room / rows as f32).floor().clamp(20.0, ROW)
 }
 
+const SWATCHES: [u32; 23] = [
+    0xF2F2F2, 0xCFCFCF, 0x9E9E9E, 0x666666, 0x333333, 0x000000,
+    0xD13438, 0xE74C3C, 0xE67E22, 0xF1C40F, 0x2ECC71, 0x1ABC9C,
+    0x16A085, 0x3498DB, 0x0078D7, 0x2B579A, 0x6C5CE7, 0x7719AA,
+    0xAB002B, 0xFF7FB6, 0x7FD2FF, 0x8E44AD, 0x34495E,
+];
+
+/// Pack an `0xRRGGBB` colour into Smooth's `0xAABBGGRR` storage order.
+pub(crate) fn pack_color(rgb: u32, alpha: u32) -> u32 {
+    let r = (rgb >> 16) & 0xff;
+    let g = (rgb >> 8) & 0xff;
+    let b = rgb & 0xff;
+    (alpha << 24) | (b << 16) | (g << 8) | r
+}
+fn hsv_rgb(h: f32, s: f32, v: f32) -> u32 {
+    let c = v * s;
+    let hp = (h.rem_euclid(360.0)) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u8 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | ((b * 255.0) as u32)
+}
+
+fn palette_act(m: &Menu, st: &State, rgb: Option<u32>) -> Act {
+    match m {
+        Menu::GroupPalette(gid) | Menu::GroupCustomColor(gid) => {
+            let gid = *gid;
+            let current = st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(gid)).and_then(|g| g.color);
+            Act::Set(std::rc::Rc::new(move |c: &mut Config| {
+                if let Some(gs) = c.bar.start_groups.as_mut() {
+                    match rgb {
+                        None => { gs.set_color(gid, None); }
+                        Some(rgb) => {
+                            let a = current.map(|v| (v >> 24) & 0xff).unwrap_or(0x33);
+                            gs.set_color(gid, Some(pack_color(rgb, a)));
+                        }
+                    }
+                }
+            }))
+        }
+        Menu::TilePalette(tile) | Menu::TileCustomColor(tile) => {
+            let tk = tile.key();
+            let current = st.cfg.tiles.tile_colors.get(&tk).copied();
+            Act::Set(std::rc::Rc::new(move |c: &mut Config| match rgb {
+                None => { c.tiles.tile_colors.remove(&tk); }
+                Some(rgb) => {
+                    let a = current.map(|v| (v >> 24) & 0xff).unwrap_or(0xff);
+                    c.tiles.tile_colors.insert(tk.clone(), pack_color(rgb, a));
+                }
+            }))
+        }
+        _ => Act::None,
+    }
+}
+
+fn palette_size(m: &Menu) -> Option<(f32, f32)> {
+    match m {
+        Menu::GroupPalette(_) | Menu::TilePalette(_) => Some((6.0 * 26.0 + 16.0, 4.0 * 26.0 + 40.0)),
+        Menu::GroupCustomColor(_) | Menu::TileCustomColor(_) => Some((6.0 * 26.0 + 16.0, 8.0 * 26.0 + 94.0)),
+        _ => None,
+    }
+}
+
+/// Read `#RRGGBB`, `RRGGBB`, `0xRRGGBB` or three decimal components `R,G,B`.
+pub(crate) fn parse_colour(text: &str) -> Option<u32> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.contains(',') {
+        let mut v = [0u32; 3];
+        for (i, part) in t.split(',').take(3).enumerate() {
+            if i == 0 { v[0] = part.trim().parse().ok()?; }
+            else if i == 1 { v[1] = part.trim().parse().ok()?; }
+            else { v[2] = part.trim().parse().ok()?; }
+        }
+        if t.split(',').count() != 3 || v.iter().any(|x| *x > 255) {
+            return None;
+        }
+        return Some((v[0] << 16) | (v[1] << 8) | v[2]);
+    }
+    let hex = t.trim_start_matches('#').trim_start_matches("0x").trim_start_matches("0X");
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        None
+    }
+}
+
+fn draw_palette(ui: &mut Ui, area: Rect, m: &Menu) {
+    let c = ui.c;
+    let selected = match m {
+        Menu::GroupPalette(gid) | Menu::GroupCustomColor(gid) => ui.st.cfg.bar.start_groups.as_ref().and_then(|gs| gs.group(*gid)).and_then(|g| g.color),
+        Menu::TilePalette(tile) | Menu::TileCustomColor(tile) => ui.st.cfg.tiles.tile_colors.get(&tile.key()).copied(),
+        _ => None,
+    };
+    let selected_rgb = selected.map(|v| ((v & 0xff) << 16) | ((v >> 8) & 0xff00) | ((v >> 16) & 0xff));
+    let custom = matches!(m, Menu::GroupCustomColor(_) | Menu::TileCustomColor(_));
+    let colors: Vec<Option<u32>> = if custom {
+        (0..48).map(|i| {
+            let hue = (i % 6) as f32 * 60.0;
+            let v = 1.0 - (i / 6) as f32 * 0.12;
+            Some(hsv_rgb(hue, 0.82, v))
+        }).collect()
+    } else {
+        let mut v = vec![None];
+        v.extend(SWATCHES.iter().copied().map(Some));
+        v
+    };
+    let mut idx = 0usize;
+    for row in 0..colors.len().div_ceil(6) {
+        for col in 0..6 {
+            let Some(rgb) = colors.get(idx).copied() else { break };
+            let cell = rect(area.x + 8.0 + col as f32 * 26.0, area.y + 8.0 + row as f32 * 26.0, 22.0, 22.0);
+            match rgb {
+                None => {
+                    ui.p.fill(cell, 6.0, c.card);
+                    ui.p.icon(g::DELETE, cell.inset(4.0, 4.0), 13.0, c.dim);
+                }
+                Some(rgb) => {
+                    let colr = smooth_core::color::rgb(rgb);
+                    ui.p.fill(cell, 6.0, colr);
+                    if selected_rgb == Some(rgb) {
+                        ui.p.stroke(cell.inset(-1.0, -1.0), 7.0, 1.5, c.accent);
+                    }
+                }
+            }
+            let act = palette_act(m, ui.st, rgb);
+            let s = ui.spot(cell.inset(-2.0, -2.0), "", 6.0, act);
+            s.tip = None;
+            idx += 1;
+        }
+    }
+    if !custom {
+        let y = area.y + 8.0 + 4.0 * 26.0 + 4.0;
+        let row = rect(area.x + 8.0, y, area.w - 16.0, 26.0);
+        let next = match m {
+            Menu::GroupPalette(gid) => Menu::GroupCustomColor(*gid),
+            Menu::TilePalette(tile) => Menu::TileCustomColor(tile.clone()),
+            _ => return,
+        };
+        ui.spot(row, tr("Pick a colour..."), 11.0, Act::Open(What::Menu(next)));
+        ui.text(tr("Pick a colour..."), row.inset(6.0, 0.0), 12.0, 400, c.text);
+        return;
+    }
+    let base = area.y + 8.0 + 8.0 * 26.0 + 4.0;
+    let field = rect(area.x + 8.0, base, area.w - 16.0, 28.0);
+    ui.p.fill(field, 7.0, c.card);
+    ui.p.stroke(field.inset(0.5, 0.5), 7.0, 1.0, if ui.st.field == Some(Field::ColorHex) { c.accent } else { c.line.alpha(0.8) });
+    ui.edit(field.inset(8.0, 0.0), Field::ColorHex, "#RRGGBB / R,G,B", 12.0);
+    let typed = ui.st.draft(Field::ColorHex);
+    let parsed = parse_colour(&typed);
+    let (apply, cancel) = (
+        rect(area.x + 8.0, base + 34.0, (area.w - 22.0) / 2.0, 28.0),
+        rect(area.x + 14.0 + (area.w - 22.0) / 2.0, base + 34.0, (area.w - 22.0) / 2.0, 28.0),
+    );
+    let act = match parsed {
+        Some(rgb) => palette_act(m, ui.st, Some(rgb)),
+        None => Act::None,
+    };
+    ui.p.fill(apply, 7.0, if parsed.is_some() { c.accent } else { c.track });
+    ui.center(tr("Apply"), apply, 12.0, 600, if parsed.is_some() { c.on_accent } else { c.faint });
+    ui.spot(apply, tr("Apply"), 6.0, act);
+    ui.p.fill(cancel, 7.0, c.track);
+    ui.center(tr("Cancel"), cancel, 12.0, 500, c.text);
+    ui.spot(cancel, tr("Cancel"), 6.0, Act::None);
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
+    if let Menu::Stack(pages) = m {
+        let mut w = 0.0f32;
+        let mut h = 0.0f32;
+        for page in pages {
+            let (pw, ph) = size(st, sh, ctx, page);
+            w += pw;
+            h = h.max(ph);
+        }
+        return (w, h.max(40.0));
+    }
+    if let Some((w, h)) = palette_size(m) {
+        return (w, h);
+    }
+    if matches!(m, Menu::UrlPrompt(_)) {
+        return (300.0, 82.0);
+    }
     if *m == Menu::Letters {
         let n = crate::views::start::letters(st).len().max(1);
         return (n.min(LETTERS) as f32 * LETTER + 14.0, n.div_ceil(LETTERS) as f32 * LETTER + 14.0);
@@ -576,10 +1065,39 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
+    if let Menu::Stack(pages) = m {
+        let full = ui.p.area();
+        let mut x = full.x;
+        for (i, page) in pages.iter().enumerate() {
+            let (pw, _) = size(ui.st, ui.p.shared(), ui.ctx, page);
+            let pane = rect(x, full.y, pw.min(full.right() - x).max(0.0), full.h);
+            if i > 0 {
+                ui.p.fill(rect(x - 0.5, full.y + 8.0, 1.0, full.h - 16.0), 0.0, ui.c.line);
+            }
+            draw_pane(ui, pane, page);
+            x += pw;
+        }
+        return;
+    }
+    draw_pane(ui, ui.p.area(), m);
+}
+fn draw_pane(ui: &mut Ui, area: Rect, m: &Menu) {
+    if let Some(_) = palette_size(m) {
+        return draw_palette(ui, area, m);
+    }
+    if matches!(m, Menu::UrlPrompt(_)) {
+        let a = area.inset(12.0, 10.0);
+        ui.text(tr("Website address"), rect(a.x, a.y, a.w, 18.0), 12.0, 500, ui.c.dim);
+        let field = rect(a.x, a.y + 24.0, a.w, 28.0);
+        ui.p.fill(field, 7.0, ui.c.card);
+        ui.p.stroke(field.inset(0.5, 0.5), 7.0, 1.0, ui.c.line.alpha(0.8));
+        ui.edit(field.inset(8.0, 0.0), Field::UrlAddress, tr("Website address"), 13.0);
+        return;
+    }
     if *m == Menu::Letters {
         return letters(ui);
     }
-    let mut a = ui.p.area().inset(7.0, 7.0);
+    let mut a = area.inset(7.0, 7.0);
     let mut items = items(ui.st, ui.ctx, m);
     if scrolls(m) {
         ui.out.body = Some((a, height(&items, ROW)));
@@ -612,8 +1130,12 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        ui.spot(r, &i.label, 11.0, i.act.clone());
+        let submenu = matches!(&i.act, Act::Open(What::Menu(m)) if m.is_submenu());
         let mut q = r.inset(11.0, 0.0);
+        if submenu {
+            q.w -= 22.0;
+        }
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
         if i.glyph != NONE {
@@ -621,6 +1143,10 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+        if submenu {
+            let arrow = rect(r.right() - 27.0, r.cy() - 8.0, 16.0, 16.0);
+            ui.p.icon(g::RIGHT, arrow, 15.0, c.text);
+        }
     }
 }
 

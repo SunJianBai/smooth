@@ -1014,13 +1014,7 @@ pub struct WeatherCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TilesCfg {
-    /// How strong the colour of a box of tiles is, up to `BOX_ALPHA_MAX`.
-    pub box_alpha: f32,
-    /// One colour for every box; `None` keeps the colour of each group.
-    pub box_color: Option<u32>,
-    /// How strong the square behind a large tile is, up to `TILE_ALPHA_MAX`.
-    pub tile_alpha: f32,
-    /// How many small tiles stand side by side in a group, as the group widths of Start11.
+    /// How many small tiles stand side by side by default; each group can override with its own width.
     pub cols: usize,
     /// Height of the Start menu in units of the interface once its top edge was dragged; `None` follows the content.
     pub height: Option<f32>,
@@ -1030,14 +1024,68 @@ pub struct TilesCfg {
     pub known: Vec<String>,
     /// Apps that appeared since then, the newest first.
     pub recent: Vec<String>,
+    /// Sections and appearance of the application list.
+    pub show_suggested: bool,
+    pub show_recent_installed: bool,
+    pub show_recent_docs: bool,
+    pub hide_folders_in_all_apps: bool,
+    pub large_icons_in_list: bool,
+    /// Tile appearance settings.
+    pub bold_group: bool,
+    /// The Windows 10 style rail of locations; `None` is the default nine places.
+    pub rail: Option<Vec<String>>,
+    pub rail_hide_user: bool,
+    pub rail_user_picture: bool,
+    /// Show the hidden items list.
+    pub show_hidden_items: bool,
+    /// Hide folders from the recent documents list.
+    pub hide_recent_folders: bool,
+    /// Show the app list in the Start menu.
+    pub show_app_list: bool,
+    /// Show filtering icons for search results.
+    pub show_search_filter_icons: bool,
+    /// Tile renames, keyed by `Tile::key`.
+    pub labels: std::collections::BTreeMap<String, String>,
+    /// Per-tile icon tint as 0xAABBGGRR, keyed by `Tile::key`.
+    pub tile_colors: std::collections::BTreeMap<String, u32>,
+    /// Tile keys whose custom image is stretched to fill.
+    pub tile_stretched: std::collections::BTreeSet<String>,
 }
 impl TilesCfg {
-    pub const BOX_ALPHA_MAX: f32 = 0.6;
-    pub const TILE_ALPHA_MAX: f32 = 0.5;
+    /// The default places of the Windows 10 style rail, top to bottom.
+    pub const RAIL_DEFAULT: [&'static str; 9] = ["documents", "downloads", "pictures", "command", "control", "settings", "run", "all_apps", "this_pc"];
+    pub const RAIL_ALL: [&'static str; 13] = [
+        "documents", "downloads", "pictures", "command", "control", "settings", "run", "all_apps", "this_pc", "music", "terminal", "windows_update", "explorer",
+    ];
+    pub fn rail_items(&self) -> Vec<String> {
+        self.rail.clone().unwrap_or_else(|| Self::RAIL_DEFAULT.iter().map(|s| (*s).to_string()).collect())
+    }
 }
 impl Default for TilesCfg {
     fn default() -> Self {
-        Self { box_alpha: 0.2, box_color: None, tile_alpha: 0.1, cols: 6, height: None, popular: vec![], known: vec![], recent: vec![] }
+        Self {
+            cols: 6,
+            height: None,
+            popular: vec![],
+            known: vec![],
+            recent: vec![],
+            show_suggested: true,
+            show_recent_installed: true,
+            show_recent_docs: false,
+            hide_folders_in_all_apps: false,
+            large_icons_in_list: false,
+            bold_group: false,
+            rail: None,
+            rail_hide_user: false,
+            rail_user_picture: true,
+            show_hidden_items: false,
+            hide_recent_folders: false,
+            show_app_list: true,
+            show_search_filter_icons: true,
+            labels: std::collections::BTreeMap::new(),
+            tile_colors: std::collections::BTreeMap::new(),
+            tile_stretched: std::collections::BTreeSet::new(),
+        }
     }
 }
 
@@ -1050,8 +1098,6 @@ pub struct SearchCfg {
     pub files: bool,
     /// Ask the program Everything for them while it is running.
     pub everything: bool,
-    /// The Windows key and the button open the Start menu of Windows.
-    pub windows_start: bool,
     pub style: StartStyle,
     pub start_at: StartAt,
     pub start_size: StartSize,
@@ -1438,7 +1484,6 @@ impl Default for SearchCfg {
             own: String::new(),
             files: true,
             everything: false,
-            windows_start: false,
             style: StartStyle::Standard,
             start_at: StartAt::Button,
             start_size: StartSize::Normal,
@@ -1623,7 +1668,7 @@ impl Config {
                     if let Some(n) = at.filter(|_| apps.len() > 1) {
                         let name = apps.iter().find_map(|key| bar.get("folder_names")?.get(key)?.as_str()).unwrap_or("Folder").to_owned();
                         pins.0.retain(|p| !matches!(p,Pin::App(app) if apps.contains(app)));
-                        pins.0.insert(n, Pin::Folder(Folder { id: index as u32 + 1, name, apps }));
+                        pins.0.insert(n, Pin::Folder(Folder { id: index as u32 + 1, name, apps, path: None }));
                     }
                 }
             }
@@ -1712,13 +1757,12 @@ impl Config {
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
-        self.tiles.box_alpha = if self.tiles.box_alpha.is_finite() { self.tiles.box_alpha.clamp(0.0, TilesCfg::BOX_ALPHA_MAX) } else { 0.2 };
-        self.tiles.tile_alpha = if self.tiles.tile_alpha.is_finite() { self.tiles.tile_alpha.clamp(0.0, TilesCfg::TILE_ALPHA_MAX) } else { 0.1 };
-        self.tiles.cols = self.tiles.cols.clamp(4, 12);
+        self.tiles.cols = match self.tiles.cols {
+            6 | 8 | 10 | 12 | 14 | 16 => self.tiles.cols,
+            _ => 6,
+        };
         self.tiles.height = self.tiles.height.filter(|h| h.is_finite() && *h > 0.0);
-        if let Some(col) = self.tiles.box_color {
-            self.tiles.box_color = Some(col & 0xffffff);
-        }
+        self.tiles.tile_colors.retain(|_, col| *col != 0);
         let cap = |v: &mut Vec<String>, n: usize| v.truncate(n);
         cap(&mut self.tiles.popular, 8);
         cap(&mut self.tiles.recent, 8);
@@ -1868,7 +1912,7 @@ seconds = 0
             Pin::App("a".into()),
             Pin::Large { app: "b".into() },
             Pin::Url(crate::start::UrlTile { id: 5, name: "Site".into(), url: "https://example.com".into() }),
-            Pin::Folder(crate::start::Folder { id: 6, name: "Work".into(), apps: vec!["c".into(), "d".into()] }),
+            Pin::Folder(crate::start::Folder { id: 6, name: "Work".into(), apps: vec!["c".into(), "d".into()], path: None }),
         ]);
         let mut groups = Groups::seeded(pins.clone(), "Pinned");
         let id = groups.new_group("Group");

@@ -7,7 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use smooth_core::agents::Maker;
-use smooth_core::config::{Island, Several, Tool, Tools};
+use smooth_core::config::{Config, Island, Several, Tool, Tools};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::layout::Seat;
@@ -44,6 +44,28 @@ pub fn launch(tools: &Tools, target: &str) {
     util::open(target);
 }
 
+/// Scan a folder tile / live folder for launchable files.
+pub fn scan_folder(path: &str) -> Vec<String> {
+    std::fs::read_dir(path)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .filter(|p| {
+                    p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        matches!(x.to_ascii_lowercase().as_str(), "exe" | "lnk" | "url" | "bat" | "cmd" | "ps1" | "vbs" | "ahk" | "appref-ms")
+                    })
+                })
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn new_group_styled(c: &mut Config, name: &str) -> u32 {
+    c.bar.start_groups.as_mut().map_or(0, |g| g.new_group(name))
+}
+
 /// Whether an entry of a menu is done at once, without a window or a panel that would want the keyboard.
 fn brings_nothing(a: &Act) -> bool {
     matches!(
@@ -62,6 +84,8 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Hush(..)
             | Act::Only(_)
             | Act::RestartExplorer
+            | Act::RefreshIcons
+            | Act::ResizeTileTo(..)
             | Act::Keyboard(_)
     )
 }
@@ -103,6 +127,35 @@ impl App {
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
         if chosen {
+            // Submenus open beside their parent rather than replacing it.
+            if let Act::Open(What::Menu(sub)) = &a {
+                if matches!(sub, Menu::GroupCustomColor(_) | Menu::TileCustomColor(_)) {
+                    self.st.drafts.insert(Field::ColorHex, TextBox::default());
+                    self.set_field(Some(Field::ColorHex));
+                }
+                if sub.is_submenu() {
+                    if let Some(What::Menu(cur)) = self.shown.menu.as_ref().map(|p| &p.what) {
+                        let (fx, fy) = self.shown.menu.as_ref().map(|p| (p.from.x, p.from.y)).unwrap_or((at.x, at.y));
+                        let mut pages = match cur {
+                            Menu::Stack(v) => v.clone(),
+                            other => vec![other.clone()],
+                        };
+                        let before_len = pages.len();
+                        if let Some(i) = pages.iter().position(|p| p == sub) {
+                            pages.truncate(i + 1);
+                        }
+                        if before_len != pages.len() {
+                            self.open_menu(What::Menu(Menu::Stack(pages)), at.monitor, fx, fy);
+                            return;
+                        }
+                        if pages.last() != Some(sub) {
+                            pages.push(sub.clone());
+                            self.open_menu(What::Menu(Menu::Stack(pages)), at.monitor, fx, fy);
+                        }
+                        return;
+                    }
+                }
+            }
             self.close_menu();
         }
         let done = chosen && brings_nothing(&a);
@@ -130,12 +183,6 @@ impl App {
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
-            }
-            // An external Start menu (Start11, or the one of Windows): a Win tap goes to it and the bar
-            // comes up on the monitor the menu opens on.
-            Act::Toggle(What::Start) if self.st.cfg.search.windows_start => {
-                self.close(false);
-                self.external_start(Some(at.monitor));
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
@@ -189,6 +236,10 @@ impl App {
                     util::run(&exe, &args, false);
                 });
             }
+            Act::ShellMenu(target) => {
+                self.close(false);
+                smooth_platform::shell::context_menu(target);
+            }
             Act::Document(id, file) => self.open_files(id, vec![file]),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
@@ -209,7 +260,27 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                self.arrange(|p| p.set_pin(&id, on));
+                if self.st.tiles() {
+                    self.set(|c| {
+                        if let Some(gs) = c.bar.start_groups.as_mut() {
+                            if on {
+                                let already = gs.list.iter().any(|g| g.pins.contains(&id));
+                                if !already {
+                                    let at = gs.list.iter().position(|g| g.open).unwrap_or(0);
+                                    if let Some(g) = gs.list.get_mut(at) {
+                                        g.pins.set_pin(&id, true);
+                                    }
+                                }
+                            } else {
+                                for g in &mut gs.list {
+                                    g.pins.set_pin(&id, false);
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    self.arrange(|p| p.set_pin(&id, on));
+                }
             }
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
             Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
@@ -238,15 +309,28 @@ impl App {
                 self.st.rename = Some(group);
                 self.st.drafts.insert(Field::UrlAddress, TextBox::default());
                 self.set_field(Some(Field::UrlAddress));
+                self.open_menu(What::Menu(Menu::UrlPrompt(group)), at.monitor, at.x, at.y);
             }
             Act::ResizeTile(group, tile) => self.set(|c| {
                 if let Some(g) = c.bar.start_groups.as_mut() {
                     g.resize(group, &tile);
                 }
             }),
+            Act::ResizeTileTo(group, tile, size) => self.set(move |c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    let _ = g.set_size(group, &tile, size);
+                }
+            }),
             Act::MoveTile(from, tile, to) => self.set(|c| {
                 if let Some(g) = c.bar.start_groups.as_mut() {
                     g.move_to(from, &tile, to);
+                }
+            }),
+            Act::MoveTileNew(from, tile) => self.set(move |c| {
+                let id = new_group_styled(c, &tr("Group"));
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.move_to(from, &tile, id);
+                    g.open_tab(id);
                 }
             }),
             Act::MoveGroup(id, by) => self.set(|c| {
@@ -255,8 +339,9 @@ impl App {
                 }
             }),
             Act::NewGroup => self.set(|c| {
+                let id = new_group_styled(c, &tr("Group"));
                 if let Some(g) = c.bar.start_groups.as_mut() {
-                    g.new_group(tr("Group"));
+                    g.open_tab(id);
                 }
             }),
             Act::RemoveGroup(id) => self.set(|c| {
@@ -264,6 +349,54 @@ impl App {
                     g.remove_group(id);
                 }
             }),
+            Act::DeleteGroupTabs(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.delete_group(id);
+                }
+            }),
+            Act::HideTile(group, tile) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.hide_tile(group, &tile);
+                }
+            }),
+            Act::LaunchFolder(id) => {
+                let apps: Vec<String> = self
+                    .st
+                    .cfg
+                    .bar
+                    .start_groups
+                    .as_ref()
+                    .and_then(|gs| gs.folder(id))
+                    .map(|f| f.apps.clone())
+                    .unwrap_or_default();
+                for id in apps {
+                    self.launch(id, false);
+                }
+            }
+            Act::LaunchGroup(id) => {
+                let apps: Vec<String> = self
+                    .st
+                    .cfg
+                    .bar
+                    .start_groups
+                    .as_ref()
+                    .and_then(|gs| gs.group(id))
+                    .map(|g| {
+                        g.pins
+                            .0
+                            .iter()
+                            .flat_map(|p| match p {
+                                Pin::App(a) | Pin::Medium { medium: a } | Pin::Wide { wide: a } | Pin::Large { app: a } => vec![a.clone()],
+                                Pin::Folder(f) => f.apps.clone(),
+                                Pin::Url(_) => vec![],
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for id in apps {
+                    self.launch(id, false);
+                }
+            }
             Act::TileApps(on) => {
                 self.st.tile_apps = on;
                 self.dirty |= topic::VIEW;
@@ -299,6 +432,9 @@ impl App {
                 }
             }),
             Act::AddTiles(group) => jobs::choose_tiles(&self.link, group),
+            Act::AddFolderGroup(group) => jobs::choose_folder(&self.link, group, false),
+            Act::AddFolderTile(group) => jobs::choose_folder_pin(&self.link, group),
+            Act::AddFolderTab(group) => jobs::choose_folder(&self.link, group, true),
             Act::SortGroup(id) => {
                 let names: std::collections::HashMap<String, String> = self.st.apps.iter().map(|a| (a.id.clone(), self.st.app_name(&a.id))).collect();
                 let folders: std::collections::HashMap<u32, String> = self.st.cfg.bar.start_groups.as_ref().map(|g| g.list.iter().flat_map(|g| g.pins.folders().map(|f| (f.id, f.name.clone())).collect::<Vec<_>>()).collect()).unwrap_or_default();
@@ -306,12 +442,50 @@ impl App {
                 self.set(|c| {
                     if let Some(g) = c.bar.start_groups.as_mut() {
                         g.sort_group(id, |p| match p {
-                            Pin::App(a) | Pin::Large { app: a } => names.get(a).cloned().unwrap_or_else(|| a.clone()),
+                            Pin::App(a) | Pin::Medium { medium: a } | Pin::Wide { wide: a } | Pin::Large { app: a } => names.get(a).cloned().unwrap_or_else(|| a.clone()),
                             Pin::Folder(f) => folders.get(&f.id).cloned().unwrap_or_else(|| f.name.clone()),
                             Pin::Url(u) => urls.get(&u.id).cloned().unwrap_or_else(|| u.name.clone()),
                         });
                     }
                 });
+            }
+            Act::ChangeFolder(id) => jobs::change_folder(&self.link, id),
+            Act::ReloadFolder(id) => self.set(move |c| {
+                let path = c.bar.start_groups.as_ref().and_then(|gs| gs.folder(id)).and_then(|f| f.path.clone());
+                if let Some(path) = path {
+                    let files = scan_folder(&path);
+                    if let Some(gs) = c.bar.start_groups.as_mut() {
+                        if let Some(f) = gs.folder_mut(id) {
+                            f.apps = files;
+                        }
+                    }
+                }
+            }),
+            Act::SearchFilter(n) => {
+                self.st.search_filter = n;
+                self.st.selected = 0;
+                self.dirty |= topic::VIEW;
+            }
+            Act::FilterGroup(gid) => {
+                if self.st.filter_group == Some(gid) {
+                    self.st.filter_group = None;
+                    self.st.group_filter_text.clear();
+                    if self.st.field == Some(Field::GroupFilter) {
+                        self.set_field(None);
+                    }
+                } else {
+                    self.st.filter_group = Some(gid);
+                    self.st.group_filter_text.clear();
+                    self.st.drafts.insert(Field::GroupFilter, TextBox::default());
+                    self.set_field(Some(Field::GroupFilter));
+                }
+            }
+            Act::EditTile(key, current) => {
+                let mut name = TextBox::new(&current);
+                name.select_all();
+                self.st.rename_tile = Some(key);
+                self.st.drafts.insert(Field::TileName, name);
+                self.set_field(Some(Field::TileName));
             }
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
@@ -406,6 +580,30 @@ impl App {
                         });
                     }
                 }
+            }
+            Act::ShortcutDesktop(id) => {
+                let name: String = self.st.app_name(&id).chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+                let target = self.st.app(&id).map(|a| a.target.clone()).unwrap_or_default();
+                if !target.is_empty() && !name.trim().is_empty() {
+                    let q = |s: &str| s.replace('\'', "''");
+                    let dir = std::path::Path::new(&target).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                    let script = format!(
+                        "$ws = New-Object -ComObject WScript.Shell\r\n$path = Join-Path ([Environment]::GetFolderPath('Desktop')) '{}'.lnk\r\n$s = $ws.CreateShortcut($path)\r\n$s.TargetPath = '{}'\r\n$s.WorkingDirectory = '{}'\r\n$s.Save()\r\n",
+                        q(&name),
+                        q(&target),
+                        q(&dir)
+                    );
+                    let file = std::env::temp_dir().join(format!("smooth-shortcut-{}.ps1", std::process::id()));
+                    if std::fs::write(&file, script).is_ok() {
+                        util::thread("desktop-shortcut", move || {
+                            util::run("powershell.exe", &format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", file.display()), false);
+                        });
+                    }
+                }
+            }
+            Act::RefreshIcons => {
+                self.refresh_apps();
+                self.dirty |= topic::VIEW | topic::SEARCH;
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
@@ -1222,7 +1420,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
-            Field::FolderName | Field::GroupName | Field::UrlName | Field::UrlAddress => self.set_field(None),
+            Field::FolderName | Field::GroupName | Field::UrlName | Field::UrlAddress | Field::TileName | Field::GroupFilter | Field::ColorHex => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -1336,6 +1534,23 @@ impl App {
                     });
                 }
             }
+            Field::TileName => {
+                if let Some(key) = self.st.rename_tile.take() {
+                    self.set(move |c| {
+                        if t.is_empty() {
+                            c.tiles.labels.remove(&key);
+                        } else {
+                            c.tiles.labels.insert(key.clone(), t.clone());
+                        }
+                    });
+                }
+            }
+            Field::GroupFilter => {
+                self.st.group_filter_text = t.clone();
+                if t.is_empty() {
+                    self.st.filter_group = None;
+                }
+            }
             Field::UrlAddress => {
                 if let Some(group) = self.st.rename.take() {
                     let own = if t.contains("://") { t.clone() } else { format!("https://{t}") };
@@ -1344,6 +1559,34 @@ impl App {
                             g.add_url(group, "", &own);
                         }
                     });
+                }
+            }
+            Field::ColorHex => {
+                if let Some(rgb) = crate::views::menu::parse_colour(&t) {
+                    let page = match self.shown.menu.as_ref().map(|p| &p.what) {
+                        Some(What::Menu(Menu::Stack(v))) => v.last(),
+                        Some(What::Menu(m)) => Some(m),
+                        _ => None,
+                    };
+                    match page {
+                        Some(Menu::GroupCustomColor(gid)) => {
+                            let gid = *gid;
+                            self.set(move |c| {
+                                if let Some(gs) = c.bar.start_groups.as_mut() {
+                                    let a = gs.group(gid).and_then(|g| g.color).map_or(0x33, |v| (v >> 24) & 0xff);
+                                    gs.set_color(gid, Some(crate::views::menu::pack_color(rgb, a)));
+                                }
+                            });
+                        }
+                        Some(Menu::TileCustomColor(tile)) => {
+                            let key = tile.key();
+                            self.set(move |c| {
+                                let a = c.tiles.tile_colors.get(&key).copied().map_or(0xff, |v| (v >> 24) & 0xff);
+                                c.tiles.tile_colors.insert(key.clone(), crate::views::menu::pack_color(rgb, a));
+                            });
+                        }
+                        _ => {}
+                    }
                 }
             }
             Field::Name => self.set(|c| c.general.name = t),

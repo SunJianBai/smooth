@@ -979,8 +979,8 @@ impl Overlay {
             self.pictures(motion);
         }
         self.mask(st);
-        // Hover previews live in our show window. An external start menu (Start11) sits in
-        // the topmost band too, so bring our windows back on top while such pictures are out.
+        // Hover previews live in our show window. Other topmost windows can sit in the
+        // topmost band too, so bring our windows back on top while such pictures are out.
         if !self.wanted_pictures().is_empty() {
             self.raise();
         }

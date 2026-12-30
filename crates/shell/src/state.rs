@@ -78,12 +78,52 @@ pub enum Menu {
     App(String),
     /// An app with an icon for each window, and this one.
     One(String, isize),
+    /// Show/hide sections of the all-apps list.
+    AppListSettings,
+    /// The application menu, in its own order and wording.
     StartApp(String),
     StartFolder(u32),
     /// What can be done with a tile in the groups of Start.
     StartTile(Tile),
+    /// The Resize submenu of a tile in a group.
+    TileResize(u32, Tile),
+    /// The Icon submenu of a tile.
+    TileIcon(Tile),
     /// What can be done with a group of tiles.
     TileGroup(u32),
+    /// A chain of menu pages, from the root on the left to the open submenu on the right.
+    Stack(Vec<Menu>),
+    /// Colour swatches for a group appearance or a tile icon.
+    GroupPalette(u32),
+    GroupCustomColor(u32),
+    TilePalette(Tile),
+    TileCustomColor(Tile),
+    TileAlpha(Tile),
+    /// Pin an app to a chosen group.
+    PinToGroups(String),
+    /// Typing the address of a new website tile for this group.
+    UrlPrompt(u32),
+    /// The "More" submenu of an application list entry or tile.
+    AppMore(String),
+    TileMore(Tile),
+    /// The group settings menu.
+    GroupNew(u32),
+    GroupNewGroups(u32),
+    GroupNewTabs(u32),
+    GroupFolderAs(u32, bool),
+    GroupDelete(u32),
+    GroupAppearance(u32),
+    GroupAlpha(u32),
+    GroupMove(u32),
+    /// Rail item and add-location menus.
+    RailItem(usize),
+    RailAdd,
+    RailUser,
+    /// Applications of a folder tile, opened as a menu.
+    /// The widths a group can have, in small icons.
+    GroupWidths(u32),
+    /// The row count of a group.
+    GroupRows(u32),
     /// What can be done on the empty wall of tiles.
     TileBlank,
     /// The letters all apps begin with.
@@ -133,6 +173,35 @@ pub enum Menu {
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
     Program(os::stats::Process),
     End(os::stats::Process),
+}
+
+impl Menu {
+    /// Whether choosing this entry opens another page beside the current menu instead of replacing it.
+    pub fn is_submenu(&self) -> bool {
+        matches!(
+            self,
+            Menu::TileResize(..)
+                | Menu::TileIcon(_)
+                | Menu::TilePalette(_)
+                | Menu::TileCustomColor(_)
+                | Menu::TileAlpha(_)
+                | Menu::TileMore(_)
+                | Menu::GroupNew(_)
+                | Menu::GroupNewGroups(_)
+                | Menu::GroupNewTabs(_)
+                | Menu::GroupFolderAs(..)
+                | Menu::GroupDelete(_)
+                | Menu::GroupAppearance(_)
+                | Menu::GroupAlpha(_)
+                | Menu::GroupPalette(_)
+                | Menu::GroupCustomColor(_)
+                | Menu::GroupMove(_)
+                | Menu::GroupWidths(_)
+                | Menu::GroupRows(_)
+                | Menu::PinToGroups(_)
+                | Menu::AppMore(_)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +282,12 @@ pub enum Field {
     GroupName,
     UrlName,
     UrlAddress,
+    /// Renaming a tile.
+    TileName,
+    /// Inline filter field of a group.
+    GroupFilter,
+    /// Hex or RGB colour typed in the custom colour panel.
+    ColorHex,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -238,9 +313,6 @@ pub enum Slide {
     Recent,
     Distance,
     Size,
-    /// How strong the colour of the boxes of tiles is, and of the square behind a large tile.
-    BoxAlpha,
-    TileAlpha,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,8 +367,12 @@ pub enum Act {
     Windows(String),
     Launch(String),
     Admin(String),
+    /// Put a shortcut to that app on the desktop.
+    ShortcutDesktop(String),
     /// Something the app itself offers in its menu: a program and what it is given.
     Jump(String, String),
+    /// The Windows Shell context menu for one of Start's rail locations.
+    ShellMenu(String),
     /// A file, to be opened by the app whose menu it was in.
     Document(String, String),
     NewWindow(String),
@@ -305,17 +381,34 @@ pub enum Act {
     StartPin(String, bool),
     StartTile(Tile),
     EditFolder(u32),
+    EditTile(String, String),
+    FilterGroup(u32),
+    SearchFilter(usize),
     /// Name a group of tiles, or a tile of the web.
     EditGroup(u32),
     EditUrl(u32),
     NewUrl(u32),
     /// A large tile becomes small and the other way round.
     ResizeTile(u32, Tile),
+    /// Set a tile to one of its four sizes: 0 small, 1 medium, 2 wide, 3 large.
+    ResizeTileTo(u32, Tile, u8),
     /// A tile goes to another group of tiles.
     MoveTile(u32, Tile, u32),
+    /// Move this tile into a newly created group.
+    MoveTileNew(u32, Tile),
     MoveGroup(u32, isize),
     NewGroup,
     RemoveGroup(u32),
+    /// Delete a group with every tab of its tab box.
+    DeleteGroupTabs(u32),
+    /// Take one tile out of one group only.
+    HideTile(u32, Tile),
+    /// Start every app pinned in a group.
+    LaunchGroup(u32),
+    /// Start every app of a folder tile.
+    LaunchFolder(u32),
+    ChangeFolder(u32),
+    ReloadFolder(u32),
     /// A new tab in the box of that group.
     NewTab(u32),
     /// A tab goes left or right among the tabs of its box.
@@ -330,6 +423,10 @@ pub enum Act {
     ResizeAll(u32),
     /// Choose programs, scripts or shortcuts to put on the wall, as tiles of that group.
     AddTiles(u32),
+    /// Add a folder as a group or as a tab.
+    AddFolderGroup(u32),
+    AddFolderTile(u32),
+    AddFolderTab(u32),
     /// Show all apps instead of the groups of tiles, or the groups again.
     TileApps(bool),
     /// Open the tab of that group in the box of tabs it belongs to.
@@ -448,6 +545,8 @@ pub enum Act {
     Tray(usize),
     TrayMenu(usize),
     RefreshTray,
+    /// Reload the icons and names of the apps of Start.
+    RefreshIcons,
     Wallpaper(String),
     ScreenDay(i64),
     RunDialog,
@@ -743,6 +842,8 @@ pub struct State {
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    /// Sorted visible application indices, keyed by app count and hidden count.
+    pub listed_cache: RefCell<Option<(usize, usize, Vec<usize>)>>,
 
     pub track: Option<os::media::Track>,
     /// Since when it has been silent.
@@ -847,6 +948,13 @@ pub struct State {
     pub tile_apps: bool,
     /// The group of tiles, or the tile of the web, that is being named.
     pub rename: Option<u32>,
+    /// The tile key being renamed inline.
+    pub rename_tile: Option<String>,
+    /// The group whose inline filter field is open, and its text.
+    pub filter_group: Option<u32>,
+    pub group_filter_text: String,
+    /// Search result filter: 0 all, then App/File/Folder/Settings/Web/Command/Open window.
+    pub search_filter: usize,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
@@ -980,6 +1088,7 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            listed_cache: Default::default(),
             track: None,
             silent: None,
             players: vec![],
@@ -1055,6 +1164,10 @@ impl State {
             start_folder: None,
         tile_apps: false,
         rename: None,
+        rename_tile: None,
+        filter_group: None,
+        group_filter_text: String::new(),
+        search_filter: 0,
             open_folders: Default::default(),
             pin_drag: None,
             tile_drag: None,
@@ -1231,6 +1344,26 @@ impl State {
     /// The picture for an app: the one chosen for it, or its own as long as that one is not there.
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
         self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
+    }
+    /// A tile icon recoloured to one colour, keeping its alpha and shading; cached until the colour changes.
+    pub fn tint_icon(&self, key: &str, src: &Rc<Bitmap>, color: u32) -> Rc<Bitmap> {
+        let cache = format!("tint:{key}:{color:08x}");
+        if let Some(done) = self.icons.borrow().get(&cache) {
+            if let Some(done) = done {
+                return done.clone();
+            }
+        }
+        let (r, g, b) = ((color & 0xff) as u32, ((color >> 8) & 0xff) as u32, ((color >> 16) & 0xff) as u32);
+        let mut px = src.bgra.clone();
+        for p in px.chunks_exact_mut(4) {
+            let lum = (p[0] as u32 * 114 + p[1] as u32 * 587 + p[2] as u32 * 299) / 1000;
+            p[0] = (b * lum / 255) as u8;
+            p[1] = (g * lum / 255) as u8;
+            p[2] = (r * lum / 255) as u8;
+        }
+        let bm = Bitmap::new(src.w, src.h, px);
+        self.icons.borrow_mut().insert(cache, Some(bm.clone()));
+        bm
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {

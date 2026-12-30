@@ -134,6 +134,11 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Programs, scripts or shortcuts chosen for the wall of tiles, and the group they go to.
     ChosenTiles(u32, Vec<String>),
+    ChosenFolder(u32, String, bool),
+    /// A folder chosen to become a folder tile in this group.
+    ChosenFolderPin(u32, String),
+    /// A folder tile whose source directory is being changed.
+    ChosenFolderReplace(u32, String),
     /// The drives that can be pulled out.
     Drives(Vec<os::drives::Drive>),
     /// Whether that one may be pulled out now.
@@ -824,6 +829,33 @@ pub fn choose_icon(link: &Link, id: String) {
     thread("icon", move || {
         if let Some(p) = crate::pick::picture() {
             link.send(os::image::load(&p, 16).map_or_else(|e| Msg::Kept(Err(e.message())), |_| Msg::ChosenIcon(id, p)));
+        }
+    });
+}
+
+/// Let the user choose a folder to show as a group or a tab of Start.
+pub fn choose_folder(link: &Link, group: u32, as_tab: bool) {
+    let link = link.clone();
+    thread("folder-group", move || {
+        if let Some(path) = crate::pick::folder() {
+            link.send(Msg::ChosenFolder(group, path, as_tab));
+        }
+    });
+}
+/// Choose a folder to pin as a folder tile.
+pub fn choose_folder_pin(link: &Link, group: u32) {
+    let link = link.clone();
+    thread("folder-tile", move || {
+        if let Some(path) = crate::pick::folder() {
+            link.send(Msg::ChosenFolderPin(group, path));
+        }
+    });
+}
+pub fn change_folder(link: &Link, folder: u32) {
+    let link = link.clone();
+    thread("change-folder", move || {
+        if let Some(path) = crate::pick::folder() {
+            link.send(Msg::ChosenFolderReplace(folder, path));
         }
     });
 }

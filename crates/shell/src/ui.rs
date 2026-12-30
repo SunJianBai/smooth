@@ -152,6 +152,9 @@ pub struct Spot {
 pub struct TileBed {
     pub group: u32,
     pub frame: Rect,
+    /// The tile grid of the group in the scrolled wall: origin and full extent.
+    pub grid: Rect,
+    pub cols: u8,
     pub cells: Vec<Rect>,
 }
 

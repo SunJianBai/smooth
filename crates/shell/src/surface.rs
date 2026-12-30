@@ -467,7 +467,7 @@ pub const STEP: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TileAt {
     /// A tile of a group: its place in the group, and whether the pointer is on the left half of it.
-    Cell { group: u32, index: usize, before: bool },
+    Cell { group: u32, index: usize, before: bool, col: u8, row: u8 },
     /// The box of a group, away from its tiles.
     Box { group: u32 },
     /// The chip of a tab above a box.
@@ -500,6 +500,8 @@ pub struct Page {
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
+    /// Which scrollable list has the pointer at its edge: 0 body, 1 day, 2 side.
+    edge_part: std::cell::Cell<u8>,
 }
 
 /// Live window pictures are drawn above our visuals, so a gliding ring would pass behind them.
@@ -535,6 +537,7 @@ impl Page {
             turned: false,
             held: None,
             out: Out::default(),
+            edge_part: std::cell::Cell::new(0),
         })
     }
 
@@ -992,8 +995,16 @@ impl Page {
             if !bed.frame.contains(x, y) {
                 continue;
             }
+            let pitch = 65.0;
+            let cols = bed.cols.max(1) as usize;
+            let rows = ((bed.grid.h / pitch).round() as usize).max(1);
+            let col = (((x - bed.grid.x) / pitch).floor().max(0.0) as usize).min(cols - 1) as u8;
+            let row = (((y - bed.grid.y) / pitch).floor().max(0.0) as usize).min(rows - 1) as u8;
             if let Some((i, r)) = bed.cells.iter().enumerate().find(|(_, r)| r.contains(x, y)) {
-                return Some(TileAt::Cell { group: bed.group, index: i, before: (x - r.x) / r.w < 0.5 });
+                return Some(TileAt::Cell { group: bed.group, index: i, before: (x - r.x) / r.w < 0.5, col, row });
+            }
+            if bed.grid.contains(x, y) {
+                return Some(TileAt::Cell { group: bed.group, index: bed.cells.len(), before: false, col, row });
             }
             return Some(TileAt::Box { group: bed.group });
         }
@@ -1172,21 +1183,37 @@ impl Page {
     }
     /// The edge a list is dragged by, if that is where the point is: how far down the mark it is held.
     pub fn edge(&self, x: f32, y: f32) -> Option<f32> {
-        let b = self.body.as_ref().filter(|b| b.limit() > 0.0)?;
+        let pick = [self.side.as_ref().map(|b| (2, b)), self.day.as_ref().map(|b| (1, b)), self.body.as_ref().map(|b| (0, b))]
+            .into_iter()
+            .flatten()
+            .find(|(_, b)| b.limit() > 0.0 && rect(if b.rtl { b.area.x } else { b.area.right() - GRIP }, b.area.y, GRIP, b.area.h).contains(x, y))?;
+        let (part, b) = pick;
+        self.edge_part.set(part);
         let ((top, h), down) = (b.marked(), y - b.area.y);
-        let on = rect(if b.rtl { b.area.x } else { b.area.right() - GRIP }, b.area.y, GRIP, b.area.h).contains(x, y);
-        on.then(|| if (top..=top + h).contains(&down) { down - top } else { h / 2.0 })
+        Some(if (top..=top + h).contains(&down) { down - top } else { h / 2.0 })
     }
     /// The pointer has come to that edge, or left it.
     pub fn hold(&mut self, cx: &Cx, on: bool) -> Result<()> {
-        let Some(b) = &mut self.body else { return Ok(()) };
-        b.held = on;
-        b.mark(cx.scale, None)?;
-        fade(&b.thumb, None, on as u8 as f32, cx.motion.content_in(), Duration::ZERO)
+        let part = self.edge_part.get();
+        for (i, b) in [self.body.as_mut(), self.day.as_mut(), self.side.as_mut()].into_iter().enumerate() {
+            if let Some(b) = b.filter(|_| !on || i == part as usize) {
+                b.held = on;
+                b.mark(cx.scale, None)?;
+                fade(&b.thumb, None, on as u8 as f32, cx.motion.content_in(), Duration::ZERO)?;
+            }
+        }
+        Ok(())
     }
     /// Scroll until the mark is at `top`.
     pub fn drag(&mut self, cx: &Cx, w: &What, top: f32) -> Result<()> {
-        let Some(b) = &mut self.body else { return Ok(()) };
+        let part = self.edge_part.get();
+        let Some(b) = (match part {
+            1 => self.day.as_mut(),
+            2 => self.side.as_mut(),
+            _ => self.body.as_mut(),
+        }) else {
+            return Ok(());
+        };
         let room = (b.area.h - b.marked().1).max(1.0);
         b.go(cx, w, (top - b.area.y) / room * b.limit(), None)
     }
