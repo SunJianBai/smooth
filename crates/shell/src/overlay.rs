@@ -63,9 +63,10 @@ pub struct Cargo {
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     panel_owner(st, w).filter(|_| !floats(st, w))
 }
-/// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
+/// Whether a panel that could grow out of an island opens beside the bar instead. Start always does: the apps stay at
+/// the bottom of the screen while it is open, and the menu rises above them.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at == StartAt::Middle)
+    panel_owner(st, w).is_some() && (st.cfg.bar.floats() || *w == What::Start)
 }
 
 /// The island that normally expands, even when the panel is set to float. Start comes out of the pill, or out of the dock its
@@ -1753,9 +1754,11 @@ mod tests {
         st.cfg.search.start_at = StartAt::Pill;
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
+            for what in [What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
+            // Start keeps the bar as it is and opens above it.
+            assert_eq!(grows_from(&st, &What::Start), None);
             for what in [What::Quick(Quick::Main), What::Weather] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Status));
             }
@@ -1826,9 +1829,9 @@ mod tests {
             (st.cfg.bar.floating_panels, st.cfg.bar.edge) = (floating && !edge.upright(), edge);
             for at in [StartAt::Pill, StartAt::Middle, StartAt::Button] {
                 st.cfg.search.start_at = at;
-                assert_eq!(floats(&st, &What::Start), floating || at == StartAt::Middle);
+                assert_eq!(floats(&st, &What::Start), at != StartAt::Middle);
                 assert_eq!(floats(&st, &What::Home), floating, "the others do not care");
-                assert_eq!(grows_from(&st, &What::Start), (!floating && at != StartAt::Middle).then_some(if at == StartAt::Pill { Island::Pill } else { Island::Apps }));
+                assert_eq!(grows_from(&st, &What::Start), None, "the bar stays in sight");
             }
         }
     }

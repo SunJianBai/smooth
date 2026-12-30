@@ -89,6 +89,7 @@ fn encode(s: Slot, p: Place) -> usize {
         Place::Chrome(n) => (0, n),
         Place::Body(n) => (2, n),
         Place::Day(n) => (3, n),
+        Place::Side(n) => (4, n),
     };
     surface_no(s) << 20 | part << 18 | (n & 0x3ffff)
 }
@@ -103,6 +104,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
     let n = id & 0x3ffff;
     let place = match id >> 18 & 3 {
         3 => Place::Day(n),
+        4 => Place::Side(n),
         2 => Place::Body(n),
         _ => Place::Chrome(n),
     };

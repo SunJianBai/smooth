@@ -316,6 +316,18 @@ pub enum Act {
     MoveGroup(u32, isize),
     NewGroup,
     RemoveGroup(u32),
+    /// A new tab in the box of that group.
+    NewTab(u32),
+    /// A tab goes left or right among the tabs of its box.
+    MoveTab(u32, isize),
+    /// A tab of a box becomes a group of its own.
+    DetachTab(u32),
+    /// Takes a tab away with what is on it.
+    RemoveTab(u32),
+    /// Puts the tiles of a group in the order of their names.
+    SortGroup(u32),
+    /// Every tile of a group becomes large, or small again.
+    ResizeAll(u32),
     /// Show all apps instead of the groups of tiles, or the groups again.
     TileApps(bool),
     /// Open the tab of that group in the box of tabs it belongs to.

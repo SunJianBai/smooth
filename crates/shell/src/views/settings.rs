@@ -1413,6 +1413,7 @@ fn search(l: &mut List) {
             l.amount(tr("Box opacity"), &format!("{}%", (cfg.tiles.box_alpha * 100.0).round() as u32), (cfg.tiles.box_alpha / smooth_core::config::TilesCfg::BOX_ALPHA_MAX).clamp(0.0, 1.0), Slide::BoxAlpha);
             l.amount(tr("Large tile background"), &format!("{}%", (cfg.tiles.tile_alpha * 100.0).round() as u32), (cfg.tiles.tile_alpha / smooth_core::config::TilesCfg::TILE_ALPHA_MAX).clamp(0.0, 1.0), Slide::TileAlpha);
             l.pick(tr("Box color"), tr("One colour for every group, or the colour of each group"), picks!(cfg.tiles.box_color, tiles.box_color; tr("Each group") => None, tr("Blue") => Some(0x3b82f6), tr("Green") => Some(0x22c55e), tr("Orange") => Some(0xf59e0b), tr("Red") => Some(0xef4444), tr("Purple") => Some(0xa855f7), tr("Teal") => Some(0x14b8a6), tr("Gray") => Some(0x64748b)));
+            l.pick(tr("Group width"), tr("How many small tiles stand side by side in a group"), picks!(cfg.tiles.cols, tiles.cols; tr("4 columns") => 4, tr("6 columns") => 6, tr("8 columns") => 8, tr("10 columns") => 10, tr("12 columns") => 12));
         } else {
             l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
             if cfg.search.pinned {

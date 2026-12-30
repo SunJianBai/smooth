@@ -202,22 +202,46 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::TileGroup(id) => {
+            let gid = *id;
             let mut v = vec![
-                i(g::EDIT, tr("Rename"), Act::EditGroup(*id)),
-                i(g::ADD, tr("Web page"), Act::NewUrl(*id)),
+                i(g::WINDOW, tr("Open tab"), Act::TileTab(gid)),
+                i(g::EDIT, tr("Rename"), Act::EditGroup(gid)),
+                i(g::ADD, tr("New tab"), Act::NewTab(gid)),
+                i(g::ADD, tr("New group"), Act::NewGroup),
+                i(g::GLOBE, tr("Web page"), Act::NewUrl(gid)),
             ];
             if let Some(groups) = st.cfg.bar.start_groups.as_ref() {
-                if let Some(at) = groups.list.iter().position(|g| g.id == *id) {
+                let g = groups.group(gid);
+                let tabs: Vec<u32> = match g.and_then(|g| g.bed) {
+                    Some(bed) => groups.list.iter().filter(|x| x.bed == Some(bed)).map(|x| x.id).collect(),
+                    None => g.map_or(vec![], |g| vec![g.id]),
+                };
+                if tabs.len() > 1 {
+                    let k = tabs.iter().position(|x| *x == gid).unwrap_or(0);
+                    v.push(None);
+                    if k > 0 {
+                        v.push(i(g::LEFT, tr("Move tab left"), Act::MoveTab(gid, -1)));
+                    }
+                    if k + 1 < tabs.len() {
+                        v.push(i(g::RIGHT, tr("Move tab right"), Act::MoveTab(gid, 1)));
+                    }
+                    v.push(i(g::BACK, tr("Detach tab from tab group"), Act::DetachTab(gid)));
+                    v.push(bad(g::DELETE, tr("Delete tab"), Act::RemoveTab(gid)));
+                }
+                v.push(None);
+                v.push(i(g::APPS, tr("Resort group A to Z"), Act::SortGroup(gid)));
+                v.push(i(g::MORE, tr("Resize all tiles"), Act::ResizeAll(gid)));
+                if let Some(at) = groups.list.iter().position(|g| g.id == gid) {
                     if at > 0 {
-                        v.push(i(g::LEFT, tr("Move group left"), Act::MoveGroup(*id, -1)));
+                        v.push(i(g::LEFT, tr("Move group left"), Act::MoveGroup(gid, -1)));
                     }
                     if at + 1 < groups.list.len() {
-                        v.push(i(g::RIGHT, tr("Move group right"), Act::MoveGroup(*id, 1)));
+                        v.push(i(g::RIGHT, tr("Move group right"), Act::MoveGroup(gid, 1)));
                     }
                 }
                 if groups.list.len() > 1 {
                     v.push(None);
-                    v.push(bad(g::DELETE, tr("Remove group"), Act::RemoveGroup(*id)));
+                    v.push(bad(g::DELETE, tr("Remove group"), Act::RemoveGroup(gid)));
                 }
             }
             // The colour of the box, as in the settings of a group of Start11.

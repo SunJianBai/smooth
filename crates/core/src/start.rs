@@ -247,6 +247,88 @@ impl Groups {
     pub fn seeded(pins: StartPins, name: &str) -> Self {
         Self { list: vec![TileGroup { open: true, ..TileGroup::new(1, name, pins) }], next: 2 }
     }
+    /// A new tab in the box that group is in; a group of its own becomes the first tab of a box.
+    pub fn new_tab(&mut self, id: u32) -> Option<u32> {
+        let at = self.list.iter().position(|g| g.id == id)?;
+        let bed = match self.list[at].bed {
+            Some(b) => b,
+            None => {
+                let b = self.list.iter().filter_map(|g| g.bed).max().unwrap_or(0) + 1;
+                self.list[at].bed = Some(b);
+                b
+            }
+        };
+        let base = crate::i18n::tr("New tab");
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.list.iter().any(|g| g.bed == Some(bed) && g.name == name) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        let nid = self.fresh();
+        let mut g = TileGroup::new(nid, &name, StartPins::default());
+        g.bed = Some(bed);
+        let pos = self.list.iter().rposition(|g| g.bed == Some(bed)).map_or(self.list.len(), |i| i + 1);
+        self.list.insert(pos, g);
+        self.open_tab(nid);
+        Some(nid)
+    }
+    /// Moves a tab of a box to the left or the right among the tabs of that box.
+    pub fn move_tab(&mut self, id: u32, by: isize) {
+        let Some(bed) = self.group(id).and_then(|g| g.bed) else { return };
+        let tabs: Vec<usize> = self.list.iter().enumerate().filter(|(_, g)| g.bed == Some(bed)).map(|(i, _)| i).collect();
+        let Some(k) = tabs.iter().position(|&i| self.list[i].id == id) else { return };
+        let to = (k as isize + by).clamp(0, tabs.len() as isize - 1) as usize;
+        if k == to {
+            return;
+        }
+        let g = self.list.remove(tabs[k]);
+        let at = tabs[to].min(self.list.len());
+        self.list.insert(at, g);
+    }
+    /// A tab leaves its box and becomes a group of its own, if more than one tab is left in the box.
+    pub fn detach_tab(&mut self, id: u32) {
+        let Some(bed) = self.group(id).and_then(|g| g.bed) else { return };
+        if self.list.iter().filter(|g| g.bed == Some(bed)).count() < 2 {
+            return;
+        }
+        if let Some(g) = self.group_mut(id) {
+            g.bed = None;
+        }
+    }
+    /// Takes a tab away with what is on it, keeping the rest of its box and the other groups.
+    pub fn remove_tab(&mut self, id: u32) {
+        if self.list.len() < 2 {
+            return;
+        }
+        let Some(i) = self.list.iter().position(|g| g.id == id) else { return };
+        let (bed, open) = (self.list[i].bed, self.list[i].open);
+        self.list.remove(i);
+        if open {
+            if let Some(g) = self.list.iter_mut().find(|g| bed.is_none_or(|b| g.bed == Some(b))) {
+                g.open = true;
+            }
+        }
+    }
+    /// Every tile of the group becomes large, or every one small again.
+    pub fn resize_all(&mut self, id: u32) {
+        let Some(g) = self.group_mut(id) else { return };
+        let small = g.pins.0.iter().any(|p| matches!(p, Pin::App(_)));
+        g.pins.0 = std::mem::take(&mut g.pins.0)
+            .into_iter()
+            .map(|p| match p {
+                Pin::App(a) if !small => Pin::Large { app: a },
+                Pin::Large { app } if small => Pin::App(app),
+                p => p,
+            })
+            .collect();
+        g.pins.repair();
+    }
+    /// Puts the tiles of the group in the order of their names.
+    pub fn sort_group(&mut self, id: u32, key: impl Fn(&Pin) -> String) {
+        let Some(g) = self.group_mut(id) else { return };
+        g.pins.0.sort_by_cached_key(|p| key(p).to_lowercase());
+    }
 }
 
 /// A drag refers to an item, never to its position in a list that may change under the pointer.

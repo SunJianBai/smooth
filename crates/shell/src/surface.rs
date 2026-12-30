@@ -60,6 +60,8 @@ pub enum Place {
     Body(usize),
     /// In the list of the day.
     Day(usize),
+    /// In the second list that scrolls on its own.
+    Side(usize),
 }
 
 /// Leave four units around the icon for the folder's shadow.
@@ -88,6 +90,14 @@ impl Drop for DragIcon {
     }
 }
 
+/// What a scrolled part shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Main,
+    Day(Date),
+    Side,
+}
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -110,8 +120,8 @@ struct Body {
     centre: Option<Rect>,
     /// A finger has pushed it: when, from where, how fast, and how it comes to rest.
     pushed: Option<(Instant, f32, f32, Spring)>,
-    /// Whose list it is, if it is the list of a day.
-    day: Option<Date>,
+    /// What kind of list it is.
+    kind: Kind,
     /// Read from right to left, so its mark is on the left.
     rtl: bool,
     out: Out,
@@ -127,7 +137,7 @@ fn hover(cx: &Cx, area: (f32, f32)) -> Result<Frame> {
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, day: Option<Date>) -> Result<Body> {
+    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, kind: Kind) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -160,7 +170,7 @@ impl Body {
             scroll: 0.0,
             centre: None,
             pushed: None,
-            day,
+            kind,
             rtl: cx.st.rtl,
             out: Out::default(),
         })
@@ -195,10 +205,10 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
-                    if self.day.is_some() {
-                        views::day(&mut ui);
-                    } else {
-                        views::body(&mut ui, w);
+                    match self.kind {
+                        Kind::Day(_) => views::day(&mut ui),
+                        Kind::Side => views::side(&mut ui, w),
+                        Kind::Main => views::body(&mut ui, w),
                     }
                     *out = ui.done();
                 })
@@ -463,6 +473,8 @@ pub struct Page {
     body: Option<Body>,
     /// The list of the day, which scrolls apart from the other one.
     day: Option<Body>,
+    /// The list beside the body that scrolls apart from both, as the apps beside the tiles of Start.
+    side: Option<Body>,
     hover: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -499,6 +511,7 @@ impl Page {
             size: Rect::default(),
             body: None,
             day: None,
+            side: None,
             hover: None,
             ring: None,
             focus: None,
@@ -526,12 +539,13 @@ impl Page {
             Place::Chrome(_) => None,
             Place::Body(_) => self.body.as_ref(),
             Place::Day(_) => self.day.as_ref(),
+            Place::Side(_) => self.side.as_ref(),
         }
     }
     /// Put a scrolled part where the chrome has left room for it. It stays where it was scrolled to,
     /// unless it shows something else now.
-    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: bool) -> Result<Option<Body>> {
-        let Some((area, total)) = room else {
+    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, kind: Option<Kind>, swap: bool) -> Result<Option<Body>> {
+        let Some(((area, total), kind)) = room.zip(kind) else {
             match was {
                 Some(b) if swap => self.retire(cx, b)?,
                 Some(b) => self.drop_part(&b.clip),
@@ -540,9 +554,9 @@ impl Page {
             return Ok(None);
         };
         let mut b = match was {
-            Some(b) if !swap && b.area == area && b.total == total && b.day == day => b,
+            Some(b) if !swap && b.area == area && b.total == total && b.kind == kind => b,
             was => {
-                let mut b = Body::new(cx, &self.root, area, total, day)?;
+                let mut b = Body::new(cx, &self.root, area, total, kind)?;
                 if swap {
                     b.scroll = 0.0;
                     fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
@@ -551,7 +565,7 @@ impl Page {
                     }
                 } else if let Some(old) = was {
                     self.drop_part(&old.clip);
-                    b.scroll = if old.day == day { old.scroll.clamp(0.0, b.limit()) } else { 0.0 };
+                    b.scroll = if old.kind == kind { old.scroll.clamp(0.0, b.limit()) } else { 0.0 };
                     glide(&b.scroller, 0.0, -(b.scroll * cx.scale).round(), None)?;
                 }
                 // It must be in its place before it is seen for the first time.
@@ -604,9 +618,10 @@ impl Page {
         self.out = out;
         self.parts(cx, soft)?;
         self.sprites(cx)?;
-        let (body, day) = (self.body.take(), self.day.take());
-        self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
-        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false)?;
+        let (body, day, side) = (self.body.take(), self.day.take(), self.side.take());
+        self.body = self.lay(cx, w, body, self.out.body, Some(Kind::Main), swap)?;
+        self.day = self.lay(cx, w, day, self.out.day, Some(Kind::Day(cx.st.day)), false)?;
+        self.side = self.lay(cx, w, side, self.out.side, Some(Kind::Side), false)?;
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
@@ -939,7 +954,7 @@ impl Page {
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
-        for (b, place) in [(&self.body, Place::Body as fn(usize) -> Place), (&self.day, Place::Day)] {
+        for (b, place) in [(&self.body, Place::Body as fn(usize) -> Place), (&self.day, Place::Day), (&self.side, Place::Side)] {
             if let Some(b) = b.as_ref().filter(|b| b.area.contains(x, y)) {
                 let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
                 return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(place);
@@ -958,7 +973,7 @@ impl Page {
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),
-            Place::Body(i) | Place::Day(i) => self.part(p)?.out.spots.get(i),
+            Place::Body(i) | Place::Day(i) | Place::Side(i) => self.part(p)?.out.spots.get(i),
         }
     }
     /// Where a spot is on the page, scrolling included.
@@ -974,7 +989,7 @@ impl Page {
     pub fn order(&self) -> Vec<Place> {
         let mut chrome: Vec<usize> = (0..self.out.spots.len()).collect();
         let mut all = vec![];
-        for (b, place) in [(&self.body, Place::Body as fn(usize) -> Place), (&self.day, Place::Day)] {
+        for (b, place) in [(&self.body, Place::Body as fn(usize) -> Place), (&self.day, Place::Day), (&self.side, Place::Side)] {
             let Some(b) = b else { continue };
             let (top, bottom) = chrome.into_iter().partition(|i| self.out.spots[*i].r.y < b.area.y);
             chrome = bottom;
@@ -1036,6 +1051,9 @@ impl Page {
         if let Some(b) = self.day.as_ref().filter(|_| !matches!(on, Some(Place::Day(_)))) {
             b.hover.hide_after(time, wait)?;
         }
+        if let Some(b) = self.side.as_ref().filter(|_| !matches!(on, Some(Place::Side(_)))) {
+            b.hover.hide_after(time, wait)?;
+        }
         Ok(())
     }
 
@@ -1044,7 +1062,7 @@ impl Page {
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
-        for f in [&self.body, &self.day].into_iter().flatten().filter_map(|b| b.focus.as_ref()) {
+        for f in [&self.body, &self.day, &self.side].into_iter().flatten().filter_map(|b| b.focus.as_ref()) {
             f.hide(Duration::ZERO)?;
         }
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
@@ -1059,8 +1077,12 @@ impl Page {
                 }
                 self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
             }
-            Place::Body(_) | Place::Day(_) => {
-                let Some(b) = (if matches!(p, Place::Day(_)) { &mut self.day } else { &mut self.body }) else { return Ok(()) };
+            Place::Body(_) | Place::Day(_) | Place::Side(_) => {
+                let Some(b) = (match p {
+                    Place::Day(_) => &mut self.day,
+                    Place::Side(_) => &mut self.side,
+                    _ => &mut self.body,
+                }) else { return Ok(()) };
                 if b.focus.is_none() {
                     let f = make(b.area.w * k, b.total * k)?;
                     b.scroller.Children()?.InsertAtTop(&f.visual)?;
@@ -1103,7 +1125,11 @@ impl Page {
         }
     }
     fn list(&mut self, at: Option<(f32, f32)>) -> Option<&mut Body> {
-        let day = self.day.as_mut().filter(|b| b.limit() > 0.0 && at.is_some_and(|(x, y)| b.area.contains(x, y)));
+        let here = |b: &Body| b.limit() > 0.0 && at.is_some_and(|(x, y)| b.area.contains(x, y));
+        if self.side.as_ref().is_some_and(here) {
+            return self.side.as_mut().filter(|b| b.limit() > 0.0);
+        }
+        let day = self.day.as_mut().filter(|b| here(b));
         day.or(self.body.as_mut()).filter(|b| b.limit() > 0.0)
     }
     /// The same with a finger that came down at `at`.
@@ -1289,6 +1315,9 @@ impl Surface {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
         }
         if let (Some(b), Some(old)) = (&mut next.day, &self.page.day) {
+            b.resume(cx, &self.what, old.scroll)?;
+        }
+        if let (Some(b), Some(old)) = (&mut next.side, &self.page.side) {
             b.resume(cx, &self.what, old.scroll)?;
         }
         std::mem::replace(&mut self.page, next).remove(&self.glass);

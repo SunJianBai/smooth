@@ -1020,6 +1020,8 @@ pub struct TilesCfg {
     pub box_color: Option<u32>,
     /// How strong the square behind a large tile is, up to `TILE_ALPHA_MAX`.
     pub tile_alpha: f32,
+    /// How many small tiles stand side by side in a group, as the group widths of Start11.
+    pub cols: usize,
     /// App ids, the one launched last first.
     pub popular: Vec<String>,
     /// Every app the list has shown so far, to tell which ones are new.
@@ -1033,7 +1035,7 @@ impl TilesCfg {
 }
 impl Default for TilesCfg {
     fn default() -> Self {
-        Self { box_alpha: 0.2, box_color: None, tile_alpha: 0.1, popular: vec![], known: vec![], recent: vec![] }
+        Self { box_alpha: 0.2, box_color: None, tile_alpha: 0.1, cols: 6, popular: vec![], known: vec![], recent: vec![] }
     }
 }
 
@@ -1710,6 +1712,7 @@ impl Config {
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
         self.tiles.box_alpha = if self.tiles.box_alpha.is_finite() { self.tiles.box_alpha.clamp(0.0, TilesCfg::BOX_ALPHA_MAX) } else { 0.2 };
         self.tiles.tile_alpha = if self.tiles.tile_alpha.is_finite() { self.tiles.tile_alpha.clamp(0.0, TilesCfg::TILE_ALPHA_MAX) } else { 0.1 };
+        self.tiles.cols = self.tiles.cols.clamp(4, 12);
         if let Some(col) = self.tiles.box_color {
             self.tiles.box_color = Some(col & 0xffffff);
         }

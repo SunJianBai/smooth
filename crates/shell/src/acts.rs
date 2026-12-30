@@ -12,7 +12,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::layout::Seat;
 use smooth_core::removal::Remove;
-use smooth_core::start::{StartPins, Tile};
+use smooth_core::start::{Pin, StartPins, Tile};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
@@ -273,6 +273,45 @@ impl App {
                     g.open_tab(id);
                 }
             }),
+            Act::NewTab(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.new_tab(id);
+                }
+            }),
+            Act::MoveTab(id, by) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.move_tab(id, by);
+                }
+            }),
+            Act::DetachTab(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.detach_tab(id);
+                }
+            }),
+            Act::RemoveTab(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.remove_tab(id);
+                }
+            }),
+            Act::ResizeAll(id) => self.set(|c| {
+                if let Some(g) = c.bar.start_groups.as_mut() {
+                    g.resize_all(id);
+                }
+            }),
+            Act::SortGroup(id) => {
+                let names: std::collections::HashMap<String, String> = self.st.apps.iter().map(|a| (a.id.clone(), self.st.app_name(&a.id))).collect();
+                let folders: std::collections::HashMap<u32, String> = self.st.cfg.bar.start_groups.as_ref().map(|g| g.list.iter().flat_map(|g| g.pins.folders().map(|f| (f.id, f.name.clone())).collect::<Vec<_>>()).collect()).unwrap_or_default();
+                let urls: std::collections::HashMap<u32, String> = self.st.cfg.bar.start_groups.as_ref().map(|g| g.list.iter().flat_map(|g| g.pins.0.iter().filter_map(|p| match p { Pin::Url(u) => Some((u.id, u.name.clone())), _ => None }).collect::<Vec<_>>()).collect()).unwrap_or_default();
+                self.set(|c| {
+                    if let Some(g) = c.bar.start_groups.as_mut() {
+                        g.sort_group(id, |p| match p {
+                            Pin::App(a) | Pin::Large { app: a } => names.get(a).cloned().unwrap_or_else(|| a.clone()),
+                            Pin::Folder(f) => folders.get(&f.id).cloned().unwrap_or_else(|| f.name.clone()),
+                            Pin::Url(u) => urls.get(&u.id).cloned().unwrap_or_else(|| u.name.clone()),
+                        });
+                    }
+                });
+            }
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };
