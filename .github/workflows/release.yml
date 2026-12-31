@@ -40,7 +40,7 @@ jobs:
         run: cargo test --workspace --locked -- --skip ask::tests::talks_with_codex
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth U ${TAG#v}"
+        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth-S ${TAG#v}"
       - name: Check the static runtime
         run: "! grep -aqi vcruntime140 target/release/smooth.exe"
       - name: Package the standalone executable and the single-file ZIP
@@ -48,7 +48,7 @@ jobs:
         run: ./scripts/package.ps1 -Architecture ${{ matrix.arch }}
       - if: matrix.arch == 'x64'
         run: cp notes.md LICENSE out
-      - run: cd out && sha256sum Smooth-U*.exe Smooth-U*.zip > "${{ matrix.arch }}.sha256"
+      - run: cd out && sha256sum Smooth-S*.exe Smooth-S*.zip > "${{ matrix.arch }}.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.arch }}
@@ -77,22 +77,17 @@ jobs:
           path: out
       - run: test -s x64.sha256 && cat *.sha256 > SHA256SUMS.txt && sha256sum LICENSE >> SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt
         working-directory: out
-      - name: Sign the mirror manifest
-        shell: pwsh
-        env:
-          SMOOTH_U_UPDATE_SIGNING_KEY: ${{ secrets.SMOOTH_U_UPDATE_SIGNING_KEY }}
-        run: ./scripts/mirror/sign.ps1 -Tag $env:TAG
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
           subject-path: |
-            out/Smooth-U*.exe
-            out/Smooth-U*.zip
+            out/Smooth-S*.exe
+            out/Smooth-S*.zip
       - run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release download "$TAG" -p SHA256SUMS.txt -D previous
             awk '!seen[$2]++' out/SHA256SUMS.txt previous/SHA256SUMS.txt > SHA256SUMS.txt
-            gh release upload "$TAG" out/update.json out/Smooth-U*.exe out/Smooth-U*.zip out/LICENSE SHA256SUMS.txt --clobber
+            gh release upload "$TAG" out/Smooth-S*.exe out/Smooth-S*.zip out/LICENSE SHA256SUMS.txt --clobber
             exit 0
           fi
-          gh release create "$TAG" out/update.json out/Smooth-U*.exe out/Smooth-U*.zip out/LICENSE out/SHA256SUMS.txt --verify-tag --title "Smooth U ${TAG#v}" --notes-file out/notes.md
+          gh release create "$TAG" out/Smooth-S*.exe out/Smooth-S*.zip out/LICENSE out/SHA256SUMS.txt --verify-tag --title "Smooth-S ${TAG#v}" --notes-file out/notes.md

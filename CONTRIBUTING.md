@@ -1,4 +1,4 @@
-# Changing Smooth U
+# Changing Smooth-S
 
 Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
 Questions about the code are welcome in `#development` on [Discord](https://discord.gg/ypYdthMUR6); bugs and changes belong here on GitHub.
@@ -12,7 +12,7 @@ cargo build -p smooth-shell --profile fast     builds in seconds, runs like the 
 target\fast\smooth.exe --version
 ```
 
-Use the smooth-u branch for contributions. To restore the taskbar after an unexpected exit, run `smooth.exe --restore`.
+Use the main branch for contributions. To restore the taskbar after an unexpected exit, run `smooth.exe --restore`.
 
 ## Before you send a change
 
@@ -66,14 +66,14 @@ The command names the texts that were cut.
 1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
    Use headings, lists and plain sentences; the program shows nothing else.
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
-3. Commit, then `git tag vx.y.z` and `git push origin smooth-u vx.y.z`.
+3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests the workspace, builds Smooth U, generates checksums and attestations, then publishes the release. Test the local package before tagging. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests the workspace, builds Smooth-S, generates checksums and attestations, then publishes the release. Test the local package before tagging. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem
 
-Say which build of Windows you have (`winver`), how many screens and at what scaling. If Smooth U ended by itself,
-review `%LOCALAPPDATA%\Smooth U\crash.txt` and share only the relevant lines with personal information removed.
+Say which build of Windows you have (`winver`), how many screens and at what scaling. If Smooth-S ended by itself,
+review `%LOCALAPPDATA%\Smooth-S\crash.txt` and share only the relevant lines with personal information removed.
 
 ## Licence
 

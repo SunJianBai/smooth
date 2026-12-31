@@ -54,13 +54,43 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
-/// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\Smooth-S`, or `SMOOTH_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("SMOOTH_HOME") {
         return p.into();
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
+}
+
+/// Bring settings, notes and lists over from the old `Smooth U` data folder once.
+pub fn migrate_legacy_home() {
+    if std::env::var_os("SMOOTH_HOME").is_some() {
+        return;
+    }
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let (new, old) = (base.join(smooth_core::APP), base.join("Smooth U"));
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    if std::fs::rename(&old, &new).is_ok() {
+        return;
+    }
+    let _ = copy_folder(&old, &new);
+}
+
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_folder(&entry.path(), &target)?;
+        } else {
+            let _ = std::fs::copy(entry.path(), target);
+        }
+    }
+    Ok(())
 }
 
 pub fn now() -> i64 {

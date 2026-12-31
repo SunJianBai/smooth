@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "Smooth U.exe [option]
+const HELP: &str = "Smooth-S.exe [option]
   (nothing)     start, or open the settings of the running copy
   --quit        end the running copy
   --restore     bring the Windows taskbar back
@@ -106,6 +106,9 @@ fn run(logon: bool) {
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { logon, hands_off: var("SMOOTH_TEST").is_some(), screens };
     if !how.hands_off {
+        // Bring an older Smooth U install along: settings folder and autostart.
+        util::migrate_legacy_home();
+        install::migrate_startup();
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
         guard::start();

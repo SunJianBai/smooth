@@ -1123,7 +1123,7 @@ mod tests {
     fn portable_start_item_keeps_real_target_and_arguments() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let exe = std::env::current_exe().unwrap();
-        let dir = std::env::temp_dir().join(format!("Smooth U 便携 {}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("Smooth-S 便携 {}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let link = dir.join("便携 快捷方式.lnk");
         write_link(&link, &exe.to_string_lossy(), "--test-threads=1", "").unwrap();

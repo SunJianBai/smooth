@@ -19,7 +19,7 @@ unsafe extern "system" fn record(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
 #[test]
 fn hover_callbacks() {
     let _guard = TEST_HOVER.lock().unwrap();
-    let class = w!("SmoothU.HoverTest");
+    let class = w!("Smooth-S.HoverTest");
     let instance = unsafe { GetModuleHandleW(None) }.expect("无法获取测试模块句柄").into();
     let window = unsafe {
         let wc = WNDCLASSW { lpfnWndProc: Some(record), hInstance: instance, lpszClassName: class, ..Default::default() };

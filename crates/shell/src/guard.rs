@@ -30,7 +30,7 @@ fn guard_exe() -> PathBuf {
     if std::env::var_os(IS_GUARD).is_some() {
         return current;
     }
-    let link = util::data_dir().join("Smooth U Guard.exe");
+    let link = util::data_dir().join("Smooth-S Guard.exe");
     if let Some(dir) = link.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

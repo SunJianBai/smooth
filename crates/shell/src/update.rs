@@ -45,89 +45,29 @@ pub fn clean_beside(exe: &Path) {
 }
 
 /// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
-/// Smooth U itself never sees a password or a token.
+/// Smooth-S itself never sees a password or a token.
 fn gh(args: &[&str]) -> Option<Vec<u8>> {
     let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 
-const MIRROR: &str = "https://smoothu.walifun.com/updates";
 pub fn sources() -> &'static str {
     match smooth_core::i18n::language_code() {
-        "zh-cn" => "优先检查 GitHub，失败时自动尝试 smoothu.walifun.com。安装前会征求确认。",
-        "zh-tw" => "優先檢查 GitHub，失敗時自動嘗試 smoothu.walifun.com。安裝前會徵求確認。",
-        _ => "Checks GitHub first, then smoothu.walifun.com if needed. Installation requires confirmation.",
+        "zh-cn" => "从 GitHub 的 Smooth-S Releases 检查更新。安装前会征求确认。",
+        "zh-tw" => "從 GitHub 的 Smooth-S Releases 檢查更新。安裝前會徵求確認。",
+        _ => "Checks GitHub for Smooth-S releases. Installation requires confirmation.",
     }
 }
 pub fn unavailable() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        return tr("GitHub does not answer");
-    }
     match smooth_core::i18n::language_code() {
-        "zh-cn" => "GitHub 和备用源均未返回有效更新信息",
-        "zh-tw" => "GitHub 和備用來源均未傳回有效更新資訊",
-        _ => "Neither GitHub nor the mirror returned valid update information",
+        "zh-cn" => "GitHub 未返回有效的更新信息",
+        "zh-tw" => "GitHub 未傳回有效的更新資訊",
+        _ => "GitHub did not return valid update information",
     }
 }
 
-fn hex<const N: usize>(s: &str) -> Option<[u8; N]> {
-    if s.len() != N * 2 || !s.is_ascii() {
-        return None;
-    }
-    let mut bytes = [0; N];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
-}
-fn valid_signature(payload: &str, signature: &str) -> Option<()> {
-    use windows::Win32::Security::Cryptography::*;
-    let public = hex::<64>(include_str!("../../../scripts/mirror/update-key.hex").trim())?;
-    let signature = hex::<64>(signature)?;
-    // BCRYPT_ECCKEY_BLOB: P-256 public key header followed by X and Y.
-    let mut blob = Vec::from(BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
-    blob.extend_from_slice(&32u32.to_le_bytes());
-    blob.extend_from_slice(&public);
-    let mut key = BCRYPT_KEY_HANDLE::default();
-    let mut digest = [0; 32];
-    unsafe {
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, payload.as_bytes(), &mut digest).ok().ok()?;
-        BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, &blob, 0).ok().ok()?;
-        let ok = BCryptVerifySignature(key, None, &digest, &signature, BCRYPT_FLAGS(0));
-        let _ = BCryptDestroyKey(key);
-        ok.ok().ok()
-    }
-}
-fn signed_release(document: &str) -> Option<Release> {
-    let envelope: serde_json::Value = serde_json::from_str(document).ok()?;
-    let payload = envelope["payload"].as_str()?;
-    valid_signature(payload, envelope["signature"].as_str()?)?;
-    let data: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let tag = data["tag"].as_str()?;
-    let version = release::Version::parse(tag)?;
-    let size = data["size"].as_u64()?;
-    let sum = data["sha256"].as_str()?;
-    hex::<32>(sum)?;
-    if data["repo"].as_str() != Some(REPO) || tag != format!("v{version}") || !(1..=LARGEST).contains(&size) {
-        return None;
-    }
-    Some(Release {
-        version,
-        mirrored: true,
-        notes: release::notes(data["notes"].as_str()?),
-        size,
-        sum: sum.to_owned(),
-        api: String::new(),
-        url: format!("https://github.com/{REPO}/releases/download/{tag}/Smooth-U.exe"),
-        page: format!("https://github.com/{REPO}/releases/tag/{tag}"),
-    })
-}
-
-fn latest(mut get: impl FnMut(&str) -> Option<String>) -> Option<Release> {
-    get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .and_then(|s| release::read(&s))
-        .or_else(|| (!cfg!(target_arch = "aarch64")).then(|| get(&format!("{MIRROR}/latest.json"))).flatten().and_then(|s| signed_release(&s)))
-        .filter(|r| r.version >= release::Version::own() || !r.mirrored)
+fn latest(get: impl FnOnce(&str) -> Option<String>) -> Option<Release> {
+    get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).and_then(|s| release::read(&s))
 }
 pub fn look(link: &Link) {
     let link = link.clone();
@@ -150,7 +90,6 @@ pub fn look(link: &Link) {
         link.send(Msg::Release(found.map_or(Answer::Silence, Answer::Newest)));
     });
 }
-
 /// Fetch it and put it in place. When that has worked, this program only has to end.
 pub fn fetch(link: &Link, r: Release) {
     let link = link.clone();
@@ -160,21 +99,12 @@ pub fn fetch(link: &Link, r: Release) {
     });
 }
 fn download(r: &Release, mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
-    let mirror = format!("{MIRROR}/v{}/Smooth-U.exe", r.version);
-    let urls = if r.mirrored { [mirror.as_str(), r.url.as_str()] } else { [r.url.as_str(), mirror.as_str()] };
-    let mut bad = false;
-    for url in urls {
-        if cfg!(target_arch = "aarch64") && url.starts_with(MIRROR) {
-            continue;
-        }
-        if let Ok(bytes) = fetch(url) {
-            if bytes.len() as u64 == r.size && sha256(&bytes) == r.sum {
-                return Ok(bytes);
-            }
-            bad = true;
-        }
+    let bytes = fetch(&r.url).map_err(|_| unavailable().to_string())?;
+    if bytes.len() as u64 == r.size && sha256(&bytes) == r.sum {
+        Ok(bytes)
+    } else {
+        Err(tr("What arrived is not what was published").into())
     }
-    Err(if bad { tr("What arrived is not what was published") } else { unavailable() }.into())
 }
 fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
     let mut missing = false;
@@ -218,7 +148,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), String> {
         f.sync_all()
     };
     // A folder that belongs to administrators, for example.
-    write().map_err(|e| format!("{} {e}", tr("Smooth U cannot change its own file:")))?;
+    write().map_err(|e| format!("{} {e}", tr("Smooth-S cannot change its own file:")))?;
     if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
@@ -226,7 +156,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), String> {
     make_room(&old, Duration::from_secs(30));
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Smooth U cannot change its own file:")))?;
+    swapped.map_err(|e| format!("{} {e}", tr("Smooth-S cannot change its own file:")))?;
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]);
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -306,54 +236,31 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 mod tests {
     use super::*;
     #[test]
-    #[cfg(not(target_arch = "aarch64"))]
-    fn mirror_signature_and_failover() {
-        let sample = include_str!("../../../scripts/mirror/v0.6.3.json");
-        let mut r = signed_release(sample).expect("valid signed release");
-        assert_eq!(r.version, release::Version(0, 6, 3));
-        assert!(signed_release(&sample.replace("v0.6.3", "v9.9.9")).is_none());
+    fn github_release_and_checksum() {
         let direct = serde_json::json!({
-            "tag_name":"v0.6.3","html_url":r.page,"body":"Release",
-            "assets":[{"name":"Smooth-U.exe","size":r.size,"digest":format!("sha256:{}",r.sum),
-                "url":"https://api.github.com/repos/Walifun/Smooth-U/releases/assets/1","browser_download_url":r.url}]
+            "tag_name":"v0.3.0","html_url":"https://github.com/SunJianBai/smooth-S/releases/tag/v0.3.0","body":"Release",
+            "assets":[{"name":"Smooth-S.exe","size":11,"digest":"sha256:3302F2C3F7F5C6E4F5B8E1C0A5D6E7F8A9B0C1D2E3F4A5B6C7D8E9F0A1B2C3D4",
+                "url":"https://api.github.com/repos/SunJianBai/smooth-S/releases/assets/1","browser_download_url":"https://github.com/SunJianBai/smooth-S/releases/download/v0.3.0/Smooth-S.exe"}]
         })
         .to_string();
-        let github = latest(|url| {
-            assert!(url.starts_with("https://api.github.com/"));
+        let r = latest(|url| {
+            assert_eq!(url, "https://api.github.com/repos/SunJianBai/smooth-S/releases/latest");
             Some(direct.clone())
         })
         .unwrap();
-        assert!(!github.mirrored);
-        assert_eq!(github.sum, r.sum);
+        assert_eq!(r.url, "https://github.com/SunJianBai/smooth-S/releases/download/v0.3.0/Smooth-S.exe");
         assert!(latest(|_| Some("bad response".into())).is_none());
-        let mut requests = vec![];
-        let found = latest(|url| {
-            requests.push(url.to_string());
-            Some(if url.starts_with(MIRROR) { sample } else { "<html>error</html>" }.into())
-        });
-        assert_eq!(requests.len(), 2);
-        assert_eq!(found.is_some(), r.version >= release::Version::own());
         assert!(latest(|_| None).is_none());
         let valid = b"known bytes".to_vec();
+        let mut r = r;
         r.size = valid.len() as u64;
         r.sum = sha256(&valid);
-        for mirrored in [false, true] {
-            r.mirrored = mirrored;
-            let mut attempts = 0;
-            let body = download(&r, |url| {
-                attempts += 1;
-                assert_eq!(url.starts_with(MIRROR), if attempts == 1 { mirrored } else { !mirrored });
-                assert!(url.ends_with("/v0.6.3/Smooth-U.exe"));
-                Ok(if attempts == 1 { vec![0; valid.len()] } else { valid.clone() })
-            })
-            .unwrap();
-            assert_eq!(body, valid);
-            let response = download(&r, |url| if url.starts_with(MIRROR) == mirrored { Err("timeout".into()) } else { Ok(valid.clone()) });
-            assert_eq!(response, Ok(valid.clone()));
-            assert_eq!(attempts, 2);
-            assert!(download(&r, |_| Ok(vec![1; valid.len()])).is_err());
-            assert!(download(&r, |_| Err("timeout".into())).is_err());
-        }
+        assert!(download(&r, |url| {
+            assert_eq!(url, r.url);
+            Ok(valid.clone())
+        }).is_ok());
+        assert!(download(&r, |_| Ok(vec![0; valid.len()])).is_err());
+        assert!(download(&r, |_| Err("timeout".into())).is_err());
     }
     #[test]
     fn names_of_the_files() {
@@ -385,7 +292,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("smooth.exe");
         std::fs::write(&exe, "the old one").unwrap();
-        let r = Release { mirrored: false, version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
+        let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
         assert!(replace(&exe, b"not a program", &r).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

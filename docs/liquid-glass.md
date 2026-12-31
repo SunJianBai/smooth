@@ -1,4 +1,4 @@
-# Smooth U 液态玻璃
+# Smooth-S 液态玻璃
 
 在「设置 → 外观 → 背景」选择「液态玻璃」。旧配置保留主题、着色强度和动画风格。首次切换时采用下表默认值。旧版分辨率与三个相对强度滑块不再参与渲染。
 
@@ -19,7 +19,7 @@
 
 移植自 [RuslanAdyghe/smooth-liquid-glass 的 bd03031](https://github.com/RuslanAdyghe/smooth-liquid-glass/tree/bd03031b8ecb638a2d50c777b6f7d801712aa1ee)，保留该仓库及 [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth)、[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer) 的贡献说明。见[上游致谢](https://github.com/RuslanAdyghe/smooth-liquid-glass/blob/bd03031b8ecb638a2d50c777b6f7d801712aa1ee/CREDITS.md) 和[许可证](../LICENSE)。
 
-- 由 Windows Magnification 在后台采集悬浮栏和展开面板覆盖的矩形，排除 Smooth U 自身窗口。像素只在本机内存中用于绘制。静止时降低采样频率，画面变化时只上传发生变化的区域。
+- 由 Windows Magnification 在后台采集悬浮栏和展开面板覆盖的矩形，排除 Smooth-S 自身窗口。像素只在本机内存中用于绘制。静止时降低采样频率，画面变化时只上传发生变化的区域。
 - 以本机壁纸初始化每屏纹理，Direct3D 11 共享清晰纹理和模糊结果。每个可见组件通过合成交换链绘制弯月面折射、色散、方向光和边缘。显卡初始化失败时用软件绘制。
 - 玻璃背景固定在屏幕坐标上，展开与收起时只移动裁剪轮廓。快速形变时降低边缘折射、色散和高光，接近静止时连续恢复用户设置。采集范围改变时丢弃首帧与尺寸不符的画面，等待有效像素。
-- 沿用 Smooth U 的布局、弹簧动画和阴影，适配两类采集区域。参考项目独有的顶部通知、下载和显卡组件不在本次移植范围。
+- 沿用 Smooth-S 的布局、弹簧动画和阴影，适配两类采集区域。参考项目独有的顶部通知、下载和显卡组件不在本次移植范围。

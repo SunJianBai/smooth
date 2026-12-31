@@ -1,16 +1,16 @@
-# Smooth U for Windows 11
+# Smooth-S for Windows 11
 
 ### 0.7.0
 
-This integration of [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) adds vertical bars, three layout zones, virtual desktops, lyrics, a GPU monitor, searchable settings and settings import and export. Smooth U keeps its Liquid Glass renderer, desktop player controls, persistent notifications and compact status bar. Named Start folders migrate on load. Restore the previous settings file if you roll back the program.
+This integration of [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) adds vertical bars, three layout zones, virtual desktops, lyrics, a GPU monitor, searchable settings and settings import and export. Smooth-S keeps its Liquid Glass renderer, desktop player controls, persistent notifications and compact status bar. Named Start folders migrate on load. Restore the previous settings file if you roll back the program.
 
 ### 0.6.4
 
-Smooth U skips invalid HID descriptors when refreshing battery levels. Liquid Glass now runs background capture in a separate process that exits when switching to another style. Select **Notifications → For how long → Stay** to keep ordinary notifications visible until opened or dismissed. Update checks can fall back to a signed mirror when GitHub is unavailable.
+Smooth-S skips invalid HID descriptors when refreshing battery levels. Liquid Glass now runs background capture in a separate process that exits when switching to another style. Select **Notifications → For how long → Stay** to keep ordinary notifications visible until opened or dismissed.
 
 ### 0.6.3
 
-Enable **Show in the pill** under Notifications and allow Windows notification access. Smooth U hides recognized Windows banners while keeping Notification Center history. Turn the option off or quit to restore Windows banners. Apps that draw their own popups may still show them.
+Enable **Show in the pill** under Notifications and allow Windows notification access. Smooth-S hides recognized Windows banners while keeping Notification Center history. Turn the option off or quit to restore Windows banners. Apps that draw their own popups may still show them.
 
 QQ, WeChat, DingTalk, WeCom, TIM and Feishu can trigger a generic alert through taskbar flashes or tray activity. Clicking a chat alert attempts to bring back the original client. This avoids opening another QQ sign-in window. Silent clients may send no detectable signal.
 
@@ -22,7 +22,7 @@ Click the clock to see the current month. Pick a date to view or add events, or 
 
 Choose **Fluid** under Appearance → Motion → Character for spring deformation with any background. This replaces the Stretch slider. Live blur can briefly show a blurred wallpaper while the desktop starts. The bar now restores its proportions and hit areas after display changes and wake.
 
-With the Windows key shortcut enabled, Smooth U checks for native Start over a full-screen application and attempts to take over. Native Start may flash briefly. Press Win again, press Esc or click outside to return to the game.
+With the Windows key shortcut enabled, Smooth-S checks for native Start over a full-screen application and attempts to take over. Native Start may flash briefly. Press Win again, press Esc or click outside to return to the game.
 
 ### 0.6.1
 
@@ -32,21 +32,21 @@ Choose Liquid under Appearance to tune refraction, depth, dispersion, frost, lig
 
 ### Desktop music in 0.5.2
 
-When Windows media metadata is missing, Smooth U can match local audio sessions with track titles in NetEase Cloud Music, QQ Music, KuGou, Kuwo, Spotify and foobar2000. Recognition depends on title format. Playback state is estimated from audio activity. Use Open to return to the player. Native sessions retain their own artwork and controls. Use the source button in the expanded pill to switch players.
+When Windows media metadata is missing, Smooth-S can match local audio sessions with track titles in NetEase Cloud Music, QQ Music, KuGou, Kuwo, Spotify and foobar2000. Recognition depends on title format. Playback state is estimated from audio activity. Use Open to return to the player. Native sessions retain their own artwork and controls. Use the source button in the expanded pill to switch players.
 
-### Smooth U 0.5.1
+### Smooth-S 0.5.1
 
 Includes [Smooth 0.5.0](https://github.com/fursonek/smooth/releases/tag/v0.5.0). Pin tray icons in Quick settings or open the volume arrow to mix apps. Under Settings → Bar, choose per-screen apps, floating panels, icon size and optional middle-click closing. The latter closes all windows of the selected app. Start remains centered, and floating Quick settings and Clock follow the compact bar.
 
-[Download](https://github.com/Walifun/Smooth-U/releases/latest) · [中文](../README.md) · [Build instructions](../CONTRIBUTING.md)
+[Download](https://github.com/SunJianBai/smooth-S/releases/latest) · [中文](../README.md) · [Build instructions](../CONTRIBUTING.md)
 
-Smooth U is an independent fork of [Smooth](https://github.com/fursonek/smooth/tree/bb7839b2af36fa1b388bcac12f394ab8915d536e), modified by Walifun on December 25–26, 2026. It supports English, Polish and Simplified Chinese.
+Smooth-S is an independent fork of [Smooth](https://github.com/fursonek/smooth/tree/bb7839b2af36fa1b388bcac12f394ab8915d536e), maintained by SunJianBai after starting from Smooth U by Walifun. It supports English, Polish and Simplified Chinese.
 
-![Smooth U bar](images/u-bar.png)
+![Smooth-S bar](images/u-bar.png)
 
 ## Getting started
 
-Extract **Smooth-U-x64.zip** and run **Smooth U.exe** on Windows 11 x64. Quit any older copy first. Use the setup screens to choose which taskbar and shortcuts to use. Launch the program again to open settings. Right-click the clock to quit. If the taskbar stays hidden after a crash, run `& '.\Smooth U.exe' --restore` in PowerShell from the extracted folder.
+Extract **Smooth-S-x64.zip** and run **Smooth-S.exe** on Windows 11 x64. Quit any older copy first. Use the setup screens to choose which taskbar and shortcuts to use. Launch the program again to open settings. Right-click the clock to quit. If the taskbar stays hidden after a crash, run `& '.\Smooth-S.exe' --restore` in PowerShell from the extracted folder.
 
 ## Changes from Smooth 0.4.0
 
@@ -58,6 +58,6 @@ Extract **Smooth-U-x64.zip** and run **Smooth U.exe** on Windows 11 x64. Quit an
 
 ## Data and updates
 
-Settings live in `%LOCALAPPDATA%\Smooth U`. To migrate, disable startup in the old copy, quit both, back up both folders and copy only the old `config.toml` from `%LOCALAPPDATA%\Smooth`. Then set startup in Smooth U. Keep private data out of bug reports.
+Settings live in `%LOCALAPPDATA%\Smooth-S`. To migrate, disable startup in the old copy, quit both, back up both folders and copy only the old `config.toml` from `%LOCALAPPDATA%\Smooth`. Then set startup in Smooth-S. Keep private data out of bug reports.
 
 Updates use this fork's releases. Disable checks in Settings → About. Binaries are unsigned. The complete source is available from the matching release tag under [GPL-3.0-only](../LICENSE). Original component licenses remain in their respective directories.

@@ -1672,7 +1672,7 @@ impl Config {
             scroll: section(&t, "scroll"),
             tools: section(&t, "tools"),
         };
-        // Smooth U through 0.6.4 kept the folder membership outside the flat pin list.
+        // Smooth-S through 0.6.4 kept the folder membership outside the flat pin list.
         if let Some(bar) = t.get("bar") {
             if let (Some(pins), Some(groups)) = (&mut c.bar.start_pins, bar.get("start_folders").and_then(|g| g.as_array())) {
                 use crate::start::{Folder, Pin};

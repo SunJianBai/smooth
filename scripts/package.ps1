@@ -4,13 +4,13 @@ param([string]$Destination = (Join-Path $PSScriptRoot '..\out'),
 $ErrorActionPreference = 'Stop'
 $binary = Join-Path $PSScriptRoot '..\target\release\smooth.exe'
 $Destination = (New-Item -ItemType Directory -Path $Destination -Force).FullName
-$file = if ($Architecture -eq 'arm64') { 'Smooth-U-arm64.exe' } else { 'Smooth-U.exe' }
+$file = if ($Architecture -eq 'arm64') { 'Smooth-S-arm64.exe' } else { 'Smooth-S.exe' }
 $asset = Join-Path $Destination $file
-$archive = Join-Path $Destination "Smooth-U-$Architecture.zip"
+$archive = Join-Path $Destination "Smooth-S-$Architecture.zip"
 Copy-Item -LiteralPath $binary -Destination $asset -Force
 $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
 try {
-    $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $asset, 'Smooth U/Smooth U.exe', [IO.Compression.CompressionLevel]::Optimal)
+    $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $asset, 'Smooth-S/Smooth-S.exe', [IO.Compression.CompressionLevel]::Optimal)
 } finally {
     $zip.Dispose()
 }

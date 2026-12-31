@@ -32,7 +32,7 @@ fn definition(user: &str, file: &Path) -> String {
     let command = escape(&file.to_string_lossy());
     format!(
         r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>Smooth U interactive logon</Description></RegistrationInfo>
+<RegistrationInfo><Description>Smooth-S interactive logon</Description></RegistrationInfo>
 <Triggers><LogonTrigger><UserId>{user}</UserId><Delay>PT0S</Delay></LogonTrigger></Triggers>
 <Principals><Principal id="User"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
@@ -47,14 +47,14 @@ impl Schedule {
             let empty = VARIANT::default();
             service.Connect(&empty, &empty, &empty, &empty)?;
             let user = format!("{}\\{}", service.ConnectedDomain()?, service.ConnectedUser()?);
-            let name = BSTR::from(format!("Smooth U - Fast logon - {}", user.replace('\\', "-")));
+            let name = BSTR::from(format!("Smooth-S - Fast logon - {}", user.replace('\\', "-")));
             Ok(Self { root: service.GetFolder(&BSTR::from("\\"))?, user, name })
         }
     }
     fn existing(&self) -> Result<Option<IRegisteredTask>> {
         unsafe {
             match self.root.GetTask(&self.name) {
-                Ok(task) if task.Xml()?.to_string().contains("<Description>Smooth U interactive logon</Description>") => Ok(Some(task)),
+                Ok(task) if task.Xml()?.to_string().contains("<Description>Smooth-S interactive logon</Description>") => Ok(Some(task)),
                 Ok(_) => Err(wrong("Task name already in use")),
                 Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
                 Err(e) => Err(e),
@@ -71,6 +71,38 @@ impl Schedule {
     }
 }
 
+/// Move the autostart entry of the old `Smooth U` name to Smooth-S, keeping the chosen mode.
+pub fn migrate_legacy() {
+    // This runs before the UI starts, so COM is not up yet.
+    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+    let Ok(schedule) = Schedule::connect() else { return };
+    let old_name = BSTR::from(schedule.name.to_string().replace("Smooth-S - Fast logon -", "Smooth U - Fast logon -"));
+    if schedule.name == old_name {
+        return;
+    }
+    let old = unsafe { schedule.root.GetTask(&old_name) };
+    let old_ok = match old {
+        Ok(task) => unsafe { task.Xml() }.is_ok_and(|x| x.to_string().contains("<Description>Smooth U interactive logon</Description>")),
+        Err(_) => false,
+    };
+    if old_ok {
+        let existed = schedule.existing().ok().flatten();
+        if existed.is_none() {
+            let _ = schedule.register(&exe(), TASK_CREATE);
+        }
+        if schedule.existing().ok().flatten().is_some() {
+            unsafe { let _ = schedule.root.DeleteTask(&old_name, 0); }
+        }
+    }
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_none() {
+        if let Some(entry) = util::reg_text(HKEY_CURRENT_USER, RUN, "Smooth U") {
+            if super::starts(&entry) {
+                let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &entry);
+                let _ = util::reg_delete(HKEY_CURRENT_USER, RUN, "Smooth U");
+            }
+        }
+    }
+}
 pub fn autostart() -> Startup {
     if Schedule::connect().and_then(|s| s.existing()).ok().flatten().is_some_and(|t| unsafe { t.Enabled().is_ok_and(|b| b.as_bool()) }) {
         return Startup::Fast;
@@ -104,7 +136,7 @@ pub fn set_autostart(mode: Startup) -> Done {
             if mode == Startup::Fast && task.is_none() {
                 schedule.remove()?;
             }
-            return Err(wrong("Could not remove Smooth U from Run"));
+            return Err(wrong("Could not remove Smooth-S from Run"));
         }
     }
     if mode != Startup::Fast && task.is_some() {
@@ -146,7 +178,7 @@ fn scheduler_roundtrip() -> Result<()> {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let mut s = Schedule::connect()?;
-        s.name = BSTR::from(format!("Smooth U - disabled test - {}", std::process::id()));
+        s.name = BSTR::from(format!("Smooth-S - disabled test - {}", std::process::id()));
         assert!(s.existing()?.is_none());
         s.register(&exe(), TASK_CREATION(TASK_CREATE.0 | TASK_DISABLE.0))?;
         let check = s.existing().and_then(|t| t.ok_or_else(|| wrong("not found"))?.Enabled());

@@ -9,7 +9,7 @@ use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{rgb, Color, Contrast};
-use smooth_core::config::{Agents, AppsAs, AtRest, Backing, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize};
+use smooth_core::config::{Agents, AppsAs, AtRest, Backing, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize, StartStyle};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Day, Hour, Sky, Town, Weather};
@@ -213,7 +213,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "notification-card" => {
             let n = &mut st.notes[0];
-            n.app = "Smooth U".into();
+            n.app = "Smooth-S".into();
             n.title = "收到一个问题".into();
             n.body = "可直接选择下方的操作，或输入回复。".into();
             n.actions = smooth_core::toast::actions(
@@ -246,6 +246,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        // Privacy-safe demo of the tile Start menu: made-up apps and groups, never a real desktop.
+        "start-tiles" => {
+            use smooth_core::start::{Folder, Groups, Pin, StartPins, TileGroup};
+            let explorer = "Microsoft.Windows.Explorer";
+            let notepad = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+            let calculator = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+            let paint = "Microsoft.Paint_8wekyb3d8bbwe!App";
+            let terminal = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+            let mut work = TileGroup::new(1, "效率办公", StartPins(vec![Pin::Wide { wide: terminal.into() }, Pin::Medium { medium: "Notes".into() }, Pin::Wide { wide: "MSEdge".into() }, Pin::Medium { medium: "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into() }]));
+            work.color = Some(0xCC5A4A3A);
+            work.width = Some(8);
+            let mut daily = TileGroup::new(2, "日常工具", StartPins(vec![Pin::Large { app: explorer.into() }, Pin::Medium { medium: calculator.into() }, Pin::Medium { medium: paint.into() }, Pin::Medium { medium: notepad.into() }]));
+            daily.color = Some(0xCC3A6A4A);
+            daily.width = Some(6);
+            let mut library = TileGroup::new(3, "资料库", StartPins(vec![
+                Pin::Folder(Folder { id: 1, name: "项目文档".into(), apps: vec![notepad.into(), paint.into()], path: None }),
+                Pin::Folder(Folder { id: 2, name: "设计素材".into(), apps: vec![paint.into(), calculator.into()], path: None }),
+                Pin::Folder(Folder { id: 3, name: "图片收藏".into(), apps: vec![paint.into()], path: None }),
+                Pin::Folder(Folder { id: 4, name: "学习资料".into(), apps: vec![notepad.into(), "Notes".into()], path: None }),
+                Pin::Folder(Folder { id: 5, name: "会议记录".into(), apps: vec![notepad.into(), terminal.into()], path: None }),
+                Pin::Folder(Folder { id: 6, name: "待办清单".into(), apps: vec!["Notes".into()], path: None }),
+            ]));
+            library.color = Some(0xCC6A3A6A);
+            library.width = Some(6);
+            st.cfg.search.style = StartStyle::Tiles;
+            st.cfg.bar.start_groups = Some(Groups { list: vec![work, daily, library], next: 7 });
+            What::Start
+        }
         "start-small" => {
             st.cfg.search.start_size = StartSize::Small;
             What::Start
@@ -796,7 +824,7 @@ fn new_version(newer: bool) -> Update {
         item("Notifications show the picture of whoever wrote."),
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
-    let release = Release { mirrored: false, api: String::new(), version, notes, url: String::new(), size: 1, sum: String::new(), page: String::new() };
+    let release = Release { api: String::new(), version, notes, url: String::new(), size: 1, sum: String::new(), page: String::new() };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
 
