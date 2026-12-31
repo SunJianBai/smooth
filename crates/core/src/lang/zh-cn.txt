@@ -1259,3 +1259,5 @@ Tasks = 任务
 Website address = 网站地址
 Apply = 应用
 #RRGGBB / R,G,B = #RRGGBB / R,G,B
+Keep alert icons bouncing = 提醒时持续跳动应用图标
+Until you click the app or activate its window = 直到点击应用图标或切换到对应窗口

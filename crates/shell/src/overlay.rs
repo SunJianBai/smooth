@@ -84,7 +84,7 @@ pub fn lifts(st: &State, w: &What) -> bool {
 /// button is in, so that it follows the button wherever it was moved to.
 pub fn panel_owner(st: &State, w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Player | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Player | What::Code | What::Clips | What::Shot | What::Update | What::Notification(_) => Some(Island::Pill),
         What::Start => match st.cfg.search.start_at {
             StartAt::Pill => Some(Island::Pill),
             StartAt::Button => Some(Island::Apps),

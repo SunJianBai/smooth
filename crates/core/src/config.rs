@@ -1154,6 +1154,7 @@ pub struct Alerts {
     pub only_ours: bool,
     /// Tell about a window that flashes, too.
     pub flashing: bool,
+    pub repeat_hop: bool,
     /// Where, while the bar is on every screen.
     pub screen: TellOn,
     pub codes: bool,
@@ -1544,6 +1545,7 @@ impl Default for Alerts {
             card: Corner::Off,
             only_ours: true,
             flashing: false,
+            repeat_hop: false,
             screen: TellOn::All,
             codes: true,
             over_full: false,
