@@ -498,6 +498,11 @@ pub fn other_tray(st: &State, ctx: Ctx) -> Vec<usize> {
     all.retain(|i| !pins[..visible].contains(i));
     all
 }
+/// The icons the expanded tray shows: all of them, including those pinned to the bar, so opening it does not make the
+/// pinned icons disappear.
+pub fn expanded_tray(st: &State) -> Vec<usize> {
+    st.tray_icons()
+}
 
 /// The edge of the screen the bar is at, for what is painted: in a language that is read from right to left the painter turns
 /// both sides around, but an upright bar stays where it is.

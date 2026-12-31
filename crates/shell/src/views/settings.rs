@@ -136,19 +136,6 @@ impl List<'_, '_, '_> {
             self.ui.slider(rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0), place, None, title, to);
         }
     }
-    fn sponsorship(&mut self) {
-        let links = [("爱发电", "https://ifdian.net/a/Walifun"), ("Ko-fi", "https://ko-fi.com/walifun"), (tr("Sponsors"), "https://smoothu.walifun.com")];
-        let widths = links.map(|(label, _)| (self.ui.p.measure(label, 13., 600) + 32.).max(84.));
-        let title = tr("Support the author");
-        let Some(mut row) = self.row(title, "", widths.iter().sum::<f32>() + 16.) else { return };
-        for ((label, url), w) in links.into_iter().zip(widths).rev() {
-            let button = row.cut_right(w).center(w, 32.);
-            let spot = self.ui.button(button, None, label, Kind::Normal, Act::Url(url.into()));
-            spot.detail = title.into();
-            spot.tip = Some(url.into());
-            row.cut_right(8.);
-        }
-    }
     fn section_with(&mut self, s: &'static str, label: &str, act: Option<Act>) {
         let r = rect(self.a.x, self.a.y + 8.0, self.a.w, 28.0);
         self.section(s);
@@ -176,14 +163,14 @@ impl List<'_, '_, '_> {
         }
         let ui = &mut self.ui;
         let c = ui.c;
-        let order = &ui.st.cfg.bar.order;
+        let order: Vec<_> = ui.st.cfg.bar.islands().collect();
         let preview = &ui.st.preview;
-        let selected = preview.selected(order);
+        let selected = preview.selected(&order);
         ui.p.fill(a, 16.0, c.card);
         a = a.inset(10.0, 8.0);
         let strip = a.cut_top(54.0);
         let pitch = strip.w / order.len().max(1) as f32;
-        let mut positions = preview.positions(order);
+        let mut positions = preview.positions(&order);
         let index = positions.iter().position(|p| p.0 == selected).unwrap_or(0);
         if preview.dragging() {
             let target = rect(strip.x + pitch * index as f32, strip.y, pitch, strip.h).inset(3.0, 2.0);
@@ -945,9 +932,10 @@ fn bar(l: &mut List) {
             picks!(cfg.bar.apps_on, bar.apps_on; tr("Every app") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
         );
     }
-    if !cfg.bar.edge.upright() && !cfg.bar.order.is_empty() && l.find.is_none() {
+    let order: Vec<_> = cfg.bar.islands().collect();
+    if !cfg.bar.edge.upright() && !order.is_empty() && l.find.is_none() {
         l.arrange();
-        let selected = st.preview.selected(&cfg.bar.order);
+        let selected = st.preview.selected(&order);
         let percent = cfg.bar.position(selected);
         let title = format!("{}  ·  {}   {}%", island_name(selected), tr("Horizontal position"), percent);
         let reset = tr("Reset spacing");
@@ -1680,7 +1668,6 @@ fn privacy(l: &mut List) {
 }
 
 fn about(l: &mut List) {
-    l.sponsorship();
     let st = l.ui.st;
     let cfg = &st.cfg;
     l.section(smooth_core::APP);

@@ -2,6 +2,7 @@
 //! Windows taskbar comes back.
 use smooth_platform::{taskbar, util};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
@@ -13,11 +14,53 @@ pub const PANIC: u32 = 101;
 
 /// Tells a copy that is started after a crash how many there were in a row.
 const CRASHES: &str = "SMOOTH_CRASHES";
+/// A guard is running as the helper binary, while this names the real Smooth executable.
+const APP: &str = "SMOOTH_APP_EXE";
+const IS_GUARD: &str = "SMOOTH_GUARD";
+
+fn main_exe() -> PathBuf {
+    std::env::var_os(APP).map(PathBuf::from).filter(|p| p.is_file()).or_else(|| std::env::current_exe().ok()).unwrap_or_default()
+}
+
+/// Run the guard under its own name and outside our job object. Otherwise Task Manager groups it
+/// with Smooth and a scheduled fast-logon task can take it down with the main process before the
+/// taskbar is restored.
+fn guard_exe() -> PathBuf {
+    let current = std::env::current_exe().unwrap_or_default();
+    if std::env::var_os(IS_GUARD).is_some() {
+        return current;
+    }
+    let link = util::data_dir().join("Smooth U Guard.exe");
+    if let Some(dir) = link.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::remove_file(&link).is_ok() || !link.is_file() {
+        if std::fs::hard_link(&current, &link).is_ok() {
+            return link;
+        }
+    }
+    if link.is_file() { link } else { current }
+}
 
 fn spawn(how: &str, pid: u32, crashes: u32) {
-    if let Ok(exe) = std::env::current_exe() {
-        // Its own process group, so closing a console does not take it along.
-        let _ = Command::new(exe).args([how, &pid.to_string()]).env(CRASHES, crashes.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+    let exe = guard_exe();
+    if exe.as_os_str().is_empty() {
+        return;
+    }
+    let app = main_exe();
+    let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
+    let spawn = |flags: u32| {
+        Command::new(&exe)
+            .args([how, &pid.to_string()])
+            .env(CRASHES, crashes.to_string())
+            .env(APP, &app)
+            .env(IS_GUARD, "1")
+            .creation_flags(flags)
+            .spawn()
+    };
+    // Its own process group and job, so neither a console nor a scheduled task takes it along.
+    if spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).is_err() {
+        let _ = spawn(base);
     }
 }
 fn crashes() -> u32 {
@@ -84,9 +127,12 @@ pub fn watch(pid: u32) {
     }
     put_back();
     let row = end.and_then(|(code, lived)| again(code, lived, before));
-    if let (Some(row), false, Ok(exe)) = (row, running(), std::env::current_exe()) {
-        let _ = Command::new(exe).env(CRASHES, row.to_string()).spawn();
-        return;
+    if let (Some(row), false) = (row, running()) {
+        let exe = main_exe();
+        if exe.is_file() {
+            let _ = Command::new(exe).env(CRASHES, row.to_string()).env_remove(IS_GUARD).env_remove(APP).spawn();
+            return;
+        }
     }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back.
     for _ in 0..300 {

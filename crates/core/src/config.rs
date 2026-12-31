@@ -710,6 +710,25 @@ impl Bar {
         let at = after.and_then(|a| row.iter().position(|x| *x == a)).map_or(0, |n| n + 1);
         row.insert(at, i);
     }
+    /// Move an island to another place in the bar's visual order (left, middle, right). It joins the row of the
+    /// island it comes to lie next to; every other island stays in the row it was in.
+    pub fn move_island(&mut self, i: Island, to: usize) {
+        let order: Vec<Island> = self.islands().collect();
+        let Some(from) = order.iter().position(|x| *x == i) else { return };
+        let to = to.min(order.len().saturating_sub(1));
+        if from == to {
+            return;
+        }
+        let mut want = order.clone();
+        let x = want.remove(from);
+        want.insert(to, x);
+        let next_to = if to < from { want.get(to + 1) } else { to.checked_sub(1).and_then(|k| want.get(k)) }.copied();
+        let Some(zone) = next_to.and_then(|n| self.zone(n)).or_else(|| self.zone(i)) else { return };
+        let zones: Vec<Zone> = want.iter().map(|x| if *x == i { zone } else { self.zone(*x).unwrap_or(zone) }).collect();
+        for z in Self::ZONES {
+            *self.row_mut(z) = want.iter().zip(&zones).filter(|(_, at)| **at == z).map(|(x, _)| *x).collect();
+        }
+    }
     /// Which of the ready-made layouts this is, in whatever order the islands are.
     pub fn layout(&self) -> Option<Layout> {
         if self.left.is_empty() && self.right.iter().all(|i| *i == Island::ShowDesktop) {

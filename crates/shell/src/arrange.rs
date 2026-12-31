@@ -80,28 +80,35 @@ impl App {
     }
 
     pub fn drag_preview(&mut self, x: f32) {
-        self.st.preview.drag(&self.st.cfg.bar.order, x, !self.motion.reduced);
+        let order: Vec<_> = self.st.cfg.bar.islands().collect();
+        self.st.preview.drag(&order, x, !self.motion.reduced);
         self.preview_frame();
     }
 
     pub fn drop_preview(&mut self, commit: bool) {
-        let preview = &mut self.st.preview;
-        let order = preview.order(&self.st.cfg.bar.order);
-        preview.begin(&self.st.cfg.bar.order, !self.motion.reduced);
-        preview.held = None;
+        let order: Vec<_> = self.st.cfg.bar.islands().collect();
+        let selected = self.st.preview.selected(&order);
+        let moved = {
+            let preview = &mut self.st.preview;
+            let moved = preview.order(&order);
+            preview.begin(&order, !self.motion.reduced);
+            preview.held = None;
+            moved
+        };
+        let to = moved.iter().position(|i| *i == selected).unwrap_or(0);
         if commit {
-            self.set(|c| c.bar.order = order);
+            self.set(|c| c.bar.move_island(selected, to));
         }
         self.preview_frame();
     }
 
     pub fn move_selected(&mut self, step: isize) {
-        let order = &self.st.cfg.bar.order;
-        let selected = self.st.preview.selected(order);
+        let order: Vec<_> = self.st.cfg.bar.islands().collect();
+        let selected = self.st.preview.selected(&order);
         let Some(index) = order.iter().position(|i| *i == selected) else { return };
         let Some(to) = index.checked_add_signed(step).filter(|n| *n < order.len()) else { return };
-        self.st.preview.begin(order, !self.motion.reduced);
-        self.set(|c| move_item(&mut c.bar.order, index, to));
+        self.st.preview.begin(&order, !self.motion.reduced);
+        self.set(|c| c.bar.move_island(selected, to));
         self.preview_frame();
     }
 }
@@ -132,5 +139,26 @@ mod tests {
         let p = Preview { selected: Some(Cpu), ..Default::default() };
         assert_eq!(p.selected(&[Pill, Apps, Status]), Status);
         assert_eq!(p.selected(&[Apps, Pill]), Apps);
+    }
+
+    #[test]
+    fn moving_across_rows_keeps_the_bar_order_and_each_row_contiguous() {
+        let mut bar = smooth_core::config::Bar {
+            left: vec![Apps],
+            order: vec![Pill],
+            right: vec![Disk, Memory, Cpu, Status, ShowDesktop],
+            ..Default::default()
+        };
+        bar.move_island(Memory, 0);
+        assert_eq!((bar.left.clone(), bar.order.clone(), bar.right.clone()), (vec![Memory, Apps], vec![Pill], vec![Disk, Cpu, Status, ShowDesktop]));
+        let mut bar = smooth_core::config::Bar {
+            left: vec![Apps],
+            order: vec![Pill],
+            right: vec![Disk, Memory, Cpu, Status, ShowDesktop],
+            ..Default::default()
+        };
+        bar.move_island(Apps, 6);
+        assert_eq!((bar.left.clone(), bar.order.clone(), bar.right.clone()), (vec![], vec![Pill], vec![Disk, Memory, Cpu, Status, ShowDesktop, Apps]));
+        assert_eq!(bar.islands().collect::<Vec<_>>(), [Pill, Disk, Memory, Cpu, Status, ShowDesktop, Apps]);
     }
 }

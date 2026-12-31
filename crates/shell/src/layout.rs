@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{AtRest, Bar, Corner, Edge, Island, Zone};
-use smooth_core::layout::{fit_apps, grow, make_room, rows, Item, Placed, Seat};
+use smooth_core::layout::{fit_apps, make_room, rows, Item, Placed, Seat};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
@@ -95,27 +95,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
     }
     if let Some((i, s)) = grown {
-        if i == Island::Apps && crate::overlay::lifts(st, &What::Start) && !edge.upright() {
-            // The apps island itself grows into Start, while the dock stays in sight at its foot: nothing else moves.
-            if let Some(p) = placed.iter_mut().find(|p| p.kind == Island::Apps) {
-                let last = (width - margin - s.0).max(margin);
-                p.x = (p.x + (p.w - s.0) / 2.0).round().clamp(margin, last);
-                p.w = s.0;
-            }
-        } else {
-            // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
-            let hold = match bar.zone(i) {
-                Some(Zone::Left) => 0.0,
-                Some(Zone::Right) => 1.0,
-                _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
-                _ => match at(i).cmp(&at(Island::Pill)) {
-                    Ordering::Less => 1.0,
-                    Ordering::Equal => 0.5,
-                    Ordering::Greater => 0.0,
-                },
-            };
-            placed = grow(&placed, i, s.0, hold, width, GAP, margin);
-        }
+        // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
+        let hold = grow_hold(st, ctx.monitor, i);
+        // Start lifts out of the dock and every other panel gives way the same way, keeping the islands that matter.
+        placed = grow_keeping(&placed, i, s.0, hold, width, &from_pill);
     }
     let place = |p: Placed<Island>| {
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
@@ -136,6 +119,113 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         out.iter_mut().for_each(|p| p.1 = p.1.mirror(ctx.w));
     }
     out
+}
+/// Which point of an island stays in place when its panel grows: 0 its start, 1 its end, 0.5 its middle.
+fn grow_hold(st: &State, monitor: isize, i: Island) -> f32 {
+    let bar = &st.cfg.bar;
+    let order: Vec<_> = st.islands_on(monitor).collect();
+    let at = |k: Island| order.iter().position(|o| *o == k).unwrap_or(0);
+    match bar.zone(i) {
+        Some(Zone::Left) => 0.0,
+        Some(Zone::Right) => 1.0,
+        _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
+        _ => match at(i).cmp(&at(Island::Pill)) {
+            Ordering::Less => 1.0,
+            Ordering::Equal => 0.5,
+            Ordering::Greater => 0.0,
+        },
+    }
+}
+/// How much an island is worth keeping when a panel grows. The clock and the tray icons are what one looks at while
+/// something is open, so they come before everything else; the rest of the bar keeps as many islands as fit.
+fn keep_weight(i: Island) -> u32 {
+    match i {
+        Island::Status => 1_000_000,
+        Island::Tray => 100_000,
+        Island::Apps | Island::Pill => 10_000,
+        Island::Desktops | Island::ShowDesktop => 1_000,
+        _ => 1,
+    }
+}
+/// Like `grow`, but keeps the islands worth the most (the clock and tray first), then as many as fit, then those closest
+/// to the pill, rather than simply letting go of whichever island is furthest right.
+fn grow_keeping(row: &[Placed<Island>], who: Island, w: f32, hold: f32, width: f32, from_pill: &impl Fn(Island) -> usize) -> Vec<Placed<Island>> {
+    let Some(p) = row.iter().find(|p| p.kind == who) else { return row.to_vec() };
+    let last = (width - MARGIN - w).max(MARGIN);
+    let new = Placed { x: (p.x + (p.w - w) * hold).round().clamp(MARGIN, last), w, ..*p };
+    fit_keeping(row, new, width, from_pill)
+}
+/// Puts the grown island `new` in its place and keeps the islands worth the most that fit around it.
+fn fit_keeping(row: &[Placed<Island>], new: Placed<Island>, width: f32, from_pill: &impl Fn(Island) -> usize) -> Vec<Placed<Island>> {
+    let who = new.kind;
+    let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
+    let candidates: Vec<usize> = row.iter().enumerate().filter(|(_, p)| p.kind != who).map(|(i, _)| i).collect();
+    // The kept islands keep their old gaps, but the room taken by a dropped island goes with it. Without that, an
+    // island dropped in the middle would leave its whole hole behind and make no room at all.
+    let makes_room = |drop: &[usize]| {
+        let mut placed = Vec::with_capacity(row.len() - drop.len());
+        let mut x = new.x;
+        for (i, p) in row[..at].iter().enumerate().rev() {
+            if drop.contains(&i) {
+                continue;
+            }
+            x = (x - GAP - p.w).min(p.x);
+            if x < MARGIN {
+                return None;
+            }
+            placed.insert(0, Placed { x, ..*p });
+        }
+        placed.push(new);
+        let mut x = new.x + new.w + GAP;
+        let mut freed = 0.0;
+        for (n, p) in row[at + 1..].iter().enumerate() {
+            let i = at + 1 + n;
+            if drop.contains(&i) {
+                freed += p.w + GAP;
+                continue;
+            }
+            x = x.max(p.x - freed);
+            if x + p.w > width - MARGIN {
+                return None;
+            }
+            placed.push(Placed { x, ..*p });
+            x += p.w + GAP;
+        }
+        Some(placed)
+    };
+    // A bar has only a handful of islands. Trying the combinations beyond a dozen would cost more than a frame is worth,
+    // so an extreme bar drops the least important one at a time.
+    if candidates.len() > 12 {
+        let mut keep = row.to_vec();
+        loop {
+            let placed = make_room(&keep, new, width, GAP, MARGIN);
+            if placed.len() == keep.len() {
+                return placed;
+            }
+            let Some(out) = keep.iter().filter(|p| p.kind != who).min_by_key(|p| (keep_weight(p.kind), std::cmp::Reverse(from_pill(p.kind)))).map(|p| p.kind) else {
+                return placed;
+            };
+            keep.retain(|p| p.kind != out);
+        }
+    }
+    // Keep the clock and tray first, then the rest of the bar, then as many islands as fit, and among those the ones
+    // closest to the pill. A dropped island is only gone when putting it back would leave no room for the rest.
+    let mut best: Option<((u32, usize, usize), Vec<Placed<Island>>)> = None;
+    for mask in 0..(1usize << candidates.len()) {
+        let drop: Vec<usize> = candidates.iter().enumerate().filter(|(bit, _)| mask & (1 << bit) != 0).map(|(_, i)| *i).collect();
+        let Some(placed) = makes_room(&drop) else { continue };
+        let kept = row.iter().enumerate().filter(|(i, _)| !drop.contains(i));
+        let mut score = (0u32, 0usize, 0usize);
+        for (_, p) in kept {
+            score.0 = score.0.saturating_add(keep_weight(p.kind));
+            score.1 += 1;
+            score.2 += row.len().saturating_sub(from_pill(p.kind));
+        }
+        if best.as_ref().is_none_or(|(top, _)| score > *top) {
+            best = Some((score, placed));
+        }
+    }
+    best.map_or_else(|| make_room(row, new, width, GAP, MARGIN), |(_, placed)| placed)
 }
 /// Whether the pill tells something next to an upright bar that has no place for it at rest.
 fn tells_beside(st: &State, monitor: isize) -> bool {
@@ -166,6 +256,9 @@ pub struct AppsAnchor {
     order: Vec<Island>,
     position: u8,
     positions: std::collections::BTreeMap<Island, u8>,
+    /// The islands beside the pill and how wide they are. Tray icons can arrive after the first frame and a clock can
+    /// take a little more room; the old home would then push them past the edge. The pill's own label may change freely.
+    shape: Vec<(Island, i32)>,
     home: Vec<(Island, Rect)>,
 }
 impl AppsAnchor {
@@ -173,8 +266,9 @@ impl AppsAnchor {
         let tasks = st.tasks_on(ctx.monitor).len();
         let bar = &st.cfg.bar;
         let position = bar.position(Island::Apps);
-        if saved.as_ref().is_none_or(|a| a.width != ctx.w || a.tasks != tasks || a.position != position || a.order != bar.order) {
-            *saved = Some(Self { width: ctx.w, tasks, slots: ctx.apps, position, positions: bar.positions.clone(), order: bar.order.clone(), home: row.clone() });
+        let shape: Vec<_> = row.iter().filter(|(i, _)| *i != Island::Pill).map(|(i, r)| (*i, r.w.round() as i32)).collect();
+        if saved.as_ref().is_none_or(|a| a.width != ctx.w || a.tasks != tasks || a.position != position || a.order != bar.order || a.shape != shape) {
+            *saved = Some(Self { width: ctx.w, tasks, slots: ctx.apps, position, positions: bar.positions.clone(), order: bar.order.clone(), shape, home: row.clone() });
         }
         let a = saved.as_mut().unwrap();
         // Manual sliders still reposition the neighbours while the dock stays locked.
@@ -189,49 +283,87 @@ impl AppsAnchor {
             a.positions.clone_from(&bar.positions);
         }
         ctx.apps = a.slots;
-        let Some(at) = row.iter().position(|p| p.0 == Island::Apps) else { return };
+        let Some(apps_at) = row.iter().position(|p| p.0 == Island::Apps) else { return };
         let home = |i| a.home.iter().find(|p| p.0 == i).map(|p| p.1);
         let Some(apps) = home(Island::Apps) else { return };
-        row[at].1 = apps;
+        row[apps_at].1 = apps;
         let bottom = bar.edge == Edge::Bottom;
-        row[at].1.y = if bottom { ctx.h - bar.distance - apps.h } else { bar.distance };
-        let mut panel_fits = grown.is_none();
+        row[apps_at].1.y = if bottom { ctx.h - bar.distance - apps.h } else { bar.distance };
         for left in [true, false] {
             let mut edge = if left { apps.x - GAP } else { apps.right() + GAP };
-            let count = if left { at } else { row.len() - at - 1 };
+            let count = if left { apps_at } else { row.len() - apps_at - 1 };
             for n in 0..count {
-                let (kind, r) = &mut row[if left { at - 1 - n } else { at + 1 + n }];
-                if let Some((_, (w, h))) = grown.filter(|g| g.0 == *kind) {
-                    panel_fits = if left { edge - w >= MARGIN } else { edge + w <= ctx.w - MARGIN };
-                    if !panel_fits {
-                        break;
-                    }
-                    r.w = w;
-                    r.h = h;
-                    r.y = if bottom { ctx.h - bar.distance - h } else { bar.distance };
-                }
+                let (kind, r) = &mut row[if left { apps_at - 1 - n } else { apps_at + 1 + n }];
                 let base = home(*kind).unwrap_or(*r);
                 r.x = if left { edge.min(base.right()).max(MARGIN + r.w).min(edge) - r.w } else { edge.max(base.x).min(ctx.w - MARGIN - r.w).max(edge) };
                 edge = if left { r.x - GAP } else { r.right() + GAP };
             }
         }
-        if !panel_fits {
-            *grown = None;
-            Self::place(saved, st, ctx, row, grown);
+        let Some((who, (w, h))) = *grown else {
+            Self::keep_reachable(row, *ctx, bar.distance, bottom, false);
             return;
+        };
+        let Some(wi) = row.iter().position(|(k, _)| *k == who) else {
+            *grown = None;
+            Self::keep_reachable(row, *ctx, bar.distance, bottom, false);
+            return;
+        };
+        let p = row[wi].1;
+        let hold = grow_hold(st, ctx.monitor, who);
+        let last = (ctx.w - MARGIN - w).max(MARGIN);
+        let mut x = (p.x + (p.w - w) * hold).round().clamp(MARGIN, last);
+        // A locked dock stays where it is, so a panel beside it grows away from it instead of pushing it along.
+        if who != Island::Apps {
+            if wi < apps_at {
+                let most = apps.x - GAP - w;
+                if most < MARGIN {
+                    *grown = None;
+                    Self::keep_reachable(row, *ctx, bar.distance, bottom, false);
+                    return;
+                }
+                x = x.min(most);
+            } else {
+                let least = apps.right() + GAP;
+                if least + w > ctx.w - MARGIN {
+                    *grown = None;
+                    Self::keep_reachable(row, *ctx, bar.distance, bottom, false);
+                    return;
+                }
+                x = x.max(least);
+            }
         }
-        // Keep mandatory controls reachable on a narrow monitor when a long
-        // notification no longer fits between the dock and the screen edge.
+        let order: Vec<_> = st.islands_on(ctx.monitor).collect();
+        let pill_at = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+        let from_pill = |i: Island| order.iter().position(|k| *k == i).unwrap_or(pill_at).abs_diff(pill_at);
+        let baseline: Vec<_> = row.iter().map(|(k, r)| Placed { kind: *k, x: if *k == who { x } else { r.x }, w: if *k == who { w } else { r.w } }).collect();
+        let fitted = fit_keeping(&baseline, Placed { kind: who, x, w }, ctx.w, &from_pill);
+        let before = row.clone();
+        row.clear();
+        for pl in fitted {
+            let Some((_, mut r)) = before.iter().find(|(k, _)| *k == pl.kind).copied() else { continue };
+            r.x = pl.x;
+            r.w = pl.w;
+            if pl.kind == who {
+                r.h = h;
+                r.y = if bottom { ctx.h - bar.distance - h } else { bar.distance };
+            }
+            row.push((pl.kind, r));
+        }
+        Self::keep_reachable(row, *ctx, bar.distance, bottom, true);
+    }
+    /// Keep mandatory controls reachable on a narrow monitor when a long notification no longer fits between the dock
+    /// and the screen edge.
+    fn keep_reachable(row: &mut Vec<(Island, Rect)>, ctx: Ctx, distance: f32, bottom: bool, grown: bool) {
         let mut line = bar::H;
         row.retain_mut(|(kind, r)| {
             if r.x >= MARGIN && r.right() <= ctx.w - MARGIN {
                 return true;
             }
-            if !kind.fixed() || grown.is_some() {
+            if !kind.fixed() || grown {
                 return false;
             }
             line += GAP;
-            r.y = if bottom { ctx.h - bar.distance - line - r.h } else { bar.distance + line };
+            r.y = if bottom { ctx.h - distance - line - r.h } else { distance + line };
             r.x = r.x.clamp(MARGIN, (ctx.w - MARGIN - r.w).max(MARGIN));
             line += r.h;
             true
@@ -541,8 +673,12 @@ mod tests {
         st.cfg.bar.toggle_tray_pin("app:chat:2");
         let others = bar::other_tray(&st, ctx);
         assert!(!others.contains(&0) && others.contains(&1) && others.contains(&29));
+        let expanded = bar::expanded_tray(&st);
+        assert_eq!(expanded.len(), 30, "opening the tray shows every icon, including the pinned ones");
+        assert!(expanded.contains(&0) && expanded.contains(&1) && expanded.contains(&29));
         st.cfg.bar.tray_pins.clear();
         assert_eq!(bar::other_tray(&st, ctx).len(), 30);
+        assert_eq!(bar::expanded_tray(&st).len(), 30);
         assert!(bar::size(&st, &sh, ctx, Island::Tray).0 > 0.0);
         for i in 1..=30 {
             st.cfg.bar.toggle_tray_hidden(&format!("app:chat:{i}"));
@@ -567,6 +703,45 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn lifted_start_makes_room_without_losing_the_clock() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1500.0, 900.0);
+        spread(&mut st);
+        st.cfg.bar.right = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Charge, Island::Tray, Island::Ai, Island::Status, Island::ShowDesktop];
+        st.cfg.bar.floating_panels = false;
+        st.cfg.search.start_at = smooth_core::config::StartAt::Button;
+        let rest = islands(&st, &sh, &mut ctx, None);
+        let size = (860.0, 700.0);
+        let v = islands(&st, &sh, &mut ctx, Some((Island::Apps, size)));
+        let apps = v.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+        assert_eq!((apps.w, apps.h), size);
+        assert!(v.iter().all(|(_, r)| r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h));
+        assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{v:?}");
+        for must in [Island::Pill, Island::Status, Island::ShowDesktop] {
+            assert!(v.iter().any(|(i, _)| *i == must), "{must:?} was left out: {v:?}");
+        }
+        let on = |i: Island| v.iter().any(|(k, _)| *k == i);
+        assert!(!on(Island::Ai) || !on(Island::Disk) || !on(Island::Memory), "the meters should be the ones making room: {v:?}");
+        assert!([Island::Disk, Island::Memory, Island::Cpu, Island::Charge, Island::Ai].into_iter().filter(|i| on(*i)).count() >= 2, "too many meters were dropped: {v:?}");
+        // Closing Start puts the whole row back.
+        assert_eq!(islands(&st, &sh, &mut ctx, None), rest);
+    }
+    #[test]
+    fn an_open_pill_keeps_the_clock() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        spread(&mut st);
+        st.tasks.truncate(6);
+        let size = (820.0, 500.0);
+        let v = islands(&st, &sh, &mut ctx, Some((Island::Pill, size)));
+        assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{v:?}");
+        for must in [Island::Pill, Island::Status, Island::ShowDesktop] {
+            assert!(v.iter().any(|(i, _)| *i == must), "{must:?} was pushed out: {v:?}");
+        }
+        let on = |i: Island| v.iter().any(|(k, _)| *k == i);
+        assert!(!on(Island::Disk) || !on(Island::Memory) || !on(Island::Cpu), "the meters should make room before the clock: {v:?}");
     }
     #[test]
     fn popovers_clear_the_bar_on_every_edge() {
@@ -936,6 +1111,130 @@ mod tests {
         st.cfg.bar.order = Island::ALL.to_vec();
         let lost = no_room(&st, &sh, screen(800.0, 600.0).0);
         assert!(lost.contains(&Island::Github) && lost.iter().all(|i| !i.fixed() && *i != Island::Tray), "{lost:?}");
+    }
+    #[test]
+    fn a_locked_dock_still_lets_other_islands_make_room() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2048.0, 1152.0);
+        spread(&mut st);
+        st.cfg.bar.right = vec![Island::Memory, Island::Cpu, Island::Charge, Island::Tray, Island::Status, Island::Ai, Island::ShowDesktop];
+        st.cfg.bar.lock_apps = true;
+        for key in ["app:weixin:0", "guid:35cb14b45f4cadb14f456936e5768d8b", "app:clash-verge:2", "app:steam:1"] {
+            st.cfg.bar.toggle_tray_pin(key);
+            let mut icon = smooth_platform::tray::Icon::default();
+            icon.pin_key = key.into();
+            icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+            st.tray.push(icon);
+        }
+        let mut saved = None;
+        let mut places = islands(&st, &sh, &mut ctx, None);
+        let mut grown = None;
+        AppsAnchor::place(&mut saved, &st, &mut ctx, &mut places, &mut grown);
+        let rest = places.clone();
+        let apps = rest.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+        let mut places = islands(&st, &sh, &mut ctx, None);
+        let mut grown = Some((Island::Pill, (820.0, 500.0)));
+        AppsAnchor::place(&mut saved, &st, &mut ctx, &mut places, &mut grown);
+        assert!(grown.is_some(), "the open panel stays");
+        assert_eq!(places.iter().find(|(i, _)| *i == Island::Apps).unwrap().1, apps, "the locked dock does not move");
+        for must in [Island::Pill, Island::Status, Island::Tray] {
+            assert!(places.iter().any(|(i, _)| *i == must), "{must:?} is left out: {places:?}");
+        }
+        assert!(places.len() < rest.len(), "less important islands make room instead of being covered: {places:?}");
+        assert!(places.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{places:?}");
+        assert!(places.iter().all(|(_, r)| r.x >= MARGIN && r.right() <= ctx.w - MARGIN), "{places:?}");
+        assert!(places.iter().all(|a| places.iter().all(|b| a.0 == b.0 || apart(a.1, b.1))), "{places:?}");
+        // Start growing out of the locked dock makes room the same way.
+        let mut places = islands(&st, &sh, &mut ctx, None);
+        let mut grown = Some((Island::Apps, (1221.0, 870.0)));
+        AppsAnchor::place(&mut saved, &st, &mut ctx, &mut places, &mut grown);
+        let start = places.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+        assert_eq!((start.w, start.h), (1221.0, 870.0));
+        for must in [Island::Pill, Island::Status, Island::Tray] {
+            assert!(places.iter().any(|(i, _)| *i == must), "{must:?} is left out of Start: {places:?}");
+        }
+        assert!(places.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{places:?}");
+        assert!(places.iter().all(|a| places.iter().all(|b| a.0 == b.0 || apart(a.1, b.1))), "{places:?}");
+    }
+    #[test]
+    fn an_open_panel_keeps_the_clock_and_tray_icons() {
+        use Island::*;
+        let at = |kind, x, w| Placed { kind, x, w };
+        let row = vec![
+            at(Pill, 8.0, 100.0),
+            at(Memory, 116.0, 100.0),
+            at(Cpu, 224.0, 100.0),
+            at(Tray, 332.0, 300.0),
+            at(Status, 640.0, 225.0),
+            at(ShowDesktop, 873.0, 40.0),
+        ];
+        let from_pill = |i: Island| match i {
+            Pill => 0,
+            Memory => 1,
+            Cpu => 2,
+            Tray => 3,
+            Status => 4,
+            _ => 5,
+        };
+        let out: Vec<_> = grow_keeping(&row, Pill, 500.0, 0.0, 1100.0, &from_pill).into_iter().map(|p| p.kind).collect();
+        assert!(out.contains(&Status) && out.contains(&Tray), "the clock and tray stay: {out:?}");
+        assert!(!out.contains(&ShowDesktop), "less important islands make room: {out:?}");
+    }
+    #[test]
+    fn tray_icons_arriving_later_do_not_push_the_clock_up() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2327.0, 1309.0);
+        spread(&mut st);
+        st.cfg.bar.right = vec![Island::Memory, Island::Cpu, Island::Charge, Island::Tray, Island::Status, Island::Ai, Island::ShowDesktop];
+        st.cfg.bar.lock_apps = true;
+        let mut saved = None;
+        let mut row = islands(&st, &sh, &mut ctx, None);
+        let mut grown = None;
+        AppsAnchor::place(&mut saved, &st, &mut ctx, &mut row, &mut grown);
+        assert!(!row.iter().any(|(i, _)| *i == Island::Tray), "no tray icons yet");
+        for key in ["app:weixin:0", "guid:35cb14b45f4cadb14f456936e5768d8b", "app:clash-verge:2", "app:steam:1"] {
+            st.cfg.bar.toggle_tray_pin(key);
+            let mut icon = smooth_platform::tray::Icon::default();
+            icon.pin_key = key.into();
+            icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+            st.tray.push(icon);
+        }
+        let mut row = islands(&st, &sh, &mut ctx, None);
+        assert!(row.iter().any(|(i, _)| *i == Island::Tray), "tray icons are here now");
+        AppsAnchor::place(&mut saved, &st, &mut ctx, &mut row, &mut grown);
+        let bottom = ctx.h - st.cfg.bar.distance;
+        assert!(row.iter().any(|(i, _)| *i == Island::Status), "the clock stays on the bar: {row:?}");
+        assert!(row.iter().all(|(_, r)| (r.bottom() - bottom).abs() < 0.01), "nothing is stacked above the bar: {row:?}");
+        assert!(row.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "islands do not overlap: {row:?}");
+        assert!(row.iter().all(|(_, r)| r.x >= MARGIN && r.right() <= ctx.w - MARGIN), "islands stay on screen: {row:?}");
+    }
+    #[test]
+    fn dropped_islands_do_not_leave_their_holes_behind() {
+        use Island::*;
+        let at = |kind, x, w| Placed { kind, x, w };
+        let row = vec![
+            at(Apps, 8.0, 304.0),
+            at(Pill, 1098.0, 314.0),
+            at(Memory, 1420.0, 140.0),
+            at(Cpu, 1568.0, 142.0),
+            at(Charge, 1718.0, 40.0),
+            at(Tray, 1766.0, 134.0),
+            at(Status, 1908.0, 291.0),
+            at(Ai, 2207.0, 88.0),
+            at(ShowDesktop, 2303.0, 40.0),
+        ];
+        let order = [Apps, Pill, Memory, Cpu, Charge, Tray, Status, Ai, ShowDesktop];
+        let pill = 1;
+        let from_pill = |i: Island| order.iter().position(|k| *k == i).unwrap().abs_diff(pill);
+        let out = fit_keeping(&row, at(Apps, 8.0, 1221.0), 2327.0, &from_pill);
+        assert!(out.iter().any(|p| p.kind == Status), "the clock stays: {out:?}");
+        assert!(out.iter().any(|p| p.kind == Tray), "the tray stays: {out:?}");
+        assert!(out.iter().any(|p| p.kind == Pill), "the pill stays: {out:?}");
+        let apps = out.iter().find(|p| p.kind == Apps).unwrap();
+        let first = out.iter().find(|p| p.kind == Pill).unwrap();
+        assert_eq!(first.x, apps.x + apps.w + GAP, "the kept islands close up right beside Start: {out:?}");
+        assert!(out.windows(2).all(|p| p[0].x + p[0].w == p[1].x || p[0].x + p[0].w + GAP <= p[1].x + 0.01), "{out:?}");
+        assert!(out.iter().all(|p| p.x >= MARGIN && p.x + p.w <= 2327.0 - MARGIN), "{out:?}");
     }
     #[test]
     fn the_bar_keeps_its_distance() {

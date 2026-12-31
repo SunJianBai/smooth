@@ -143,6 +143,7 @@ pub fn uninstall() -> Done {
     }
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     set_autostart(Startup::Off)?;
+    let _ = std::fs::remove_file(util::data_dir().join("Smooth U Guard.exe"));
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);

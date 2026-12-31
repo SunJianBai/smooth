@@ -4281,7 +4281,7 @@ impl App {
         self.stop_tray_hover();
         self.screens.clear();
         if !self.run.hands_off {
-            taskbar::give_back(Duration::from_secs(2));
+            taskbar::give_back(Duration::from_secs(5));
             self.rooms.clone().follow_soon();
         }
     }

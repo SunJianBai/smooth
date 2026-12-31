@@ -390,7 +390,7 @@ impl App {
             win::capture(None);
             self.let_go();
         }
-        let empty = |s: &crate::overlay::Overlay| s.m.id == self.st.monitor && crate::views::bar::other_tray(&self.st, s.ctx).is_empty();
+        let empty = |s: &crate::overlay::Overlay| s.m.id == self.st.monitor && crate::views::bar::expanded_tray(&self.st).is_empty();
         if self.st.tray_drag.is_none() && self.panel() == Some(&What::Widget(Island::Tray)) && self.screens.iter().any(empty) {
             self.close(!self.soft);
         }
@@ -925,7 +925,8 @@ impl App {
         win::capture(Some(h));
         self.grab = match (&spot.act, button) {
             (Act::SelectIsland(i), Button::Left) => {
-                let Some(index) = self.st.cfg.bar.order.iter().position(|item| item == i) else {
+                let order: Vec<_> = self.st.cfg.bar.islands().collect();
+                let Some(index) = order.iter().position(|item| item == i) else {
                     win::capture(None);
                     return;
                 };

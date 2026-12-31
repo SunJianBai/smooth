@@ -81,12 +81,12 @@ fn icons_behind_the_arrow_take_no_more_room_than_they_need() {
     assert_eq!([0, 1, 5, 6, 7, 11, 16, 20, 40].map(shape), [(1, 0), (1, 1), (5, 1), (3, 2), (4, 2), (6, 2), (6, 3), (5, 4), (6, 7)]);
     assert!((6..25).all(|n| n % across(n) != 1), "none is alone in the last row");
 }
-pub fn tray_size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let n = super::bar::other_tray(st, ctx).len().max(1);
+pub fn tray_size(st: &State, _ctx: Ctx) -> (f32, f32) {
+    let n = super::bar::expanded_tray(st).len().max(1);
     (across(n) as f32 * 42.0 + 14.0, n.div_ceil(across(n)) as f32 * 42.0 + 14.0)
 }
 pub fn tray_panel(ui: &mut Ui) {
-    let icons = super::bar::other_tray(ui.st, ui.ctx);
+    let icons = super::bar::expanded_tray(ui.st);
     let mut a = ui.p.area().inset(7.0, 7.0);
     tray_rows(ui, &mut a, &icons, across(icons.len()));
 }
