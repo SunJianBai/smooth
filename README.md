@@ -44,6 +44,38 @@ Smooth-S 是 SunJianBai 独立维护的个人分支，基于 [Smooth U](https://
 
 ![Smooth-S 磁贴开始菜单（浅色）](docs/images/smooth-s-tiles-light.png)
 
+## 功能界面展示
+
+以下界面沿用 Smooth 与 Smooth U 的文档截图，用于展示 Smooth-S 所继承和保留的能力；截图使用演示数据，不含个人隐私。
+
+### 悬浮任务栏与精简状态栏
+
+![Smooth 风格悬浮任务栏：系统监控、时钟、输入法、媒体胶囊和窗口按钮](docs/images/u-bar.png)
+
+| 精简状态栏 | 输入法与键盘布局 |
+| --- | --- |
+| ![精简栏显示时间、电量、输入法和网络音量](docs/images/u-compact.png) | ![选择 Windows 键盘布局与输入法](docs/images/u-menu-language.png) |
+
+### 托盘、快捷设置与音量混合器
+
+| 托盘图标固定与展开 | 快捷设置与应用音量混合器 |
+| --- | --- |
+| ![在悬浮栏显示并展开已固定的托盘图标](docs/images/tray-pins.png) | ![快捷设置、Wi-Fi、蓝牙、电源和分应用音量](docs/images/mixer.png) |
+
+### 标准开始菜单（继承自 Smooth U）
+
+Smooth-S 保留原有的标准悬浮开始菜单，并新增可并列切换的原生磁贴开始菜单。
+
+| 标准开始菜单：栏目折叠 | 文件夹收纳 |
+| --- | --- |
+| ![标准开始菜单：固定区、最近使用和所有应用可折叠](docs/images/u-start-folded.png) | ![标准开始菜单：文件夹收纳与解散文件夹](docs/images/u-start-folder.png) |
+
+### 外观与常规设置
+
+| 外观设置 | 常规与登录启动设置 |
+| --- | --- |
+| ![外观设置：液态玻璃、主题、背景、着色与悬浮栏阴影](docs/images/u-settings-look.png) | ![常规设置、语言与随 Windows 启动选项](docs/images/u-settings-general.png) |
+
 ## 下载与运行
 
 1. 在 [Smooth-S Releases](https://github.com/SunJianBai/smooth-S/releases/latest) 下载 **Smooth-S-x64.zip** 并解压到长期使用的位置；也可以直接下载单文件 **Smooth-S.exe**（ARM64 设备使用 **Smooth-S-arm64.exe**）。
