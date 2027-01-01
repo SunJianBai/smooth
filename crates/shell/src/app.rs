@@ -2841,6 +2841,8 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let foreground_full = wins::fullscreen(front);
+        // Withhold Win before Explorer sees it while a fullscreen window (or our Start over it) is in front.
+        keys::FULLSCREEN.store(foreground_full.is_some() || self.start_origin.is_some(), Relaxed);
         if let Some(monitor) = foreground_full {
             self.remember_game(front, monitor);
         }
@@ -3094,6 +3096,9 @@ impl App {
         let monitor = full.filter(|id| self.screen(*id).is_some()).unwrap_or_else(|| self.here());
         let input = self.screen(monitor).map(|s| s.input);
         let from_game = !self.run.hands_off && (self.game || full.is_some()) && front != 0 && !self.screens.iter().any(|s| s.input == front);
+        if from_game {
+            keys::FULLSCREEN.store(true, Relaxed);
+        }
         if self.game {
             // The hook is still installed. Avoid restarting tray handling on
             // every Win press and briefly changing the desktop work area.

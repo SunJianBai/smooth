@@ -75,6 +75,8 @@ impl App {
     }
 
     pub(super) fn remember_game(&mut self, window: isize, monitor: isize) {
+        // Tell the keyboard hook at once, before the next Win press can reach Explorer.
+        keys::FULLSCREEN.store(true, Relaxed);
         if self.bridge_enabled() && self.start_origin.is_none() {
             let pid = wins::pid(util::hwnd(window));
             if self.game_start.last.is_none_or(|g| (g.window, g.pid) != (window, pid)) {
