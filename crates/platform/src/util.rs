@@ -529,9 +529,18 @@ fn for_dialogs() {
 pub fn foreground(w: HWND) {
     unsafe {
         // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
-        // programs; then only the way Alt+Tab goes is open.
-        let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
+        // programs; then only the way Alt+Tab goes is open. A foreground window that has stopped pumping messages (the
+        // ghost window of a hung game) cannot take input either: sending the usual empty input event to it makes
+        // Windows raise its "not responding" dialog, which then keeps the foreground for itself. Go straight for the
+        // window in that case.
+        let before = crate::wins::foreground();
+        let sent = if IsHungAppWindow(hwnd(before)).as_bool() {
+            false
+        } else {
+            let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
+            SendInput(&nothing, size_of::<INPUT>() as i32) == 1
+        };
+        if sent {
             let _ = SetForegroundWindow(w);
         } else if !SetForegroundWindow(w).as_bool() {
             SwitchToThisWindow(w, true);

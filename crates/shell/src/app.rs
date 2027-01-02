@@ -1485,7 +1485,9 @@ impl App {
             return;
         }
         if ACTIVATED.contains(&code) {
-            self.observe_launcher(wins::foreground());
+            // The shell tells us which window was activated; use it even if the
+            // foreground has already returned to the game by the time we run.
+            self.observe_launcher(if h != 0 { h } else { wins::foreground() });
             self.activated();
             // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
             let full = wins::fullscreen(wins::foreground());
@@ -3126,6 +3128,7 @@ impl App {
     fn check_start_focus(&mut self) {
         let Some(origin) = self.start_origin else { return };
         let front = wins::foreground();
+        let live = origin.live();
         if front != origin.input {
             self.observe_launcher(front);
             if self.waiting(Tick::NativeStart) {
@@ -3135,7 +3138,7 @@ impl App {
         if front == origin.input {
             // Once we have the keyboard, respect switches to other apps.
             self.start_origin = Some(StartOrigin { may_retry: false, ..origin });
-        } else if origin.may_retry && (front == origin.window || front == 0) && origin.live() {
+        } else if origin.may_retry && (front == origin.window || front == 0) && live {
             self.start_origin = Some(StartOrigin { may_retry: false, ..origin });
             win::focus(origin.input);
             self.after(Tick::StartFocus, 140);

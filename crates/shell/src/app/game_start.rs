@@ -50,14 +50,16 @@ enum Action {
     Cancel,
 }
 
-fn next(sent: bool, host: bool, visible: bool, safe: bool, tries: u8) -> Action {
+fn next(sent: bool, host: bool, visible: bool, safe: bool, back: bool, tries: u8) -> Action {
     if !safe || tries >= 16 {
         Action::Cancel
     } else if sent && visible {
         // Explorer may release foreground before the launcher has closed.
         Action::Wait
     } else if !host {
-        if sent {
+        // `back`: the native launcher flashed and the game already took the
+        // foreground again before we could dismiss it. Still honour the press.
+        if sent || back {
             Action::Finish
         } else {
             Action::Cancel
@@ -114,9 +116,13 @@ impl App {
         if self.game_start.pending.is_some() || self.screens.iter().any(|s| s.input == front) {
             return;
         }
-        if let Some(monitor) = wins::fullscreen(front) {
-            self.remember_game(front, monitor);
-            return;
+        // Check the launcher before fullscreen: a Store-hosted Start window
+        // can itself look fullscreen and must not overwrite the remembered game.
+        if !wins::start_host(front) {
+            if let Some(monitor) = wins::fullscreen(front) {
+                self.remember_game(front, monitor);
+                return;
+            }
         }
         let Some(game) = self.game_start.last else { return };
         if wins::shell_transition(front) || front == self.game_start.ignored {
@@ -141,9 +147,17 @@ impl App {
         let host = front == p.host;
         let safe = self.bridge_enabled() && p.game.live() && (host || front == p.game.window || wins::shell_transition(front) || self.screens.iter().any(|s| s.input == front));
         let visible = safe && (host || p.sent) && wins::launcher_visible(front);
-        let action = next(p.sent, host, visible, safe, p.tries);
+        let back = safe && front == p.game.window && wins::start_menu_host(p.host);
+        let action = next(p.sent, host, visible, safe, back, p.tries);
         match action {
             Action::Dismiss => {
+                // Open while the native launcher, still responsive and in front, is up: that
+                // first ask gives us the foreground right. Waiting until Explorer has returned
+                // focus to a hung game lets Windows raise its "not responding" dialog, which
+                // then keeps the foreground for itself.
+                if p.show && self.panel() != Some(&What::Start) {
+                    self.open_start_from(p.game.window, Some(p.game.monitor));
+                }
                 if !wins::dismiss_launcher(p.host) {
                     self.end_launcher(p.host);
                     return;
@@ -209,14 +223,17 @@ mod tests {
 
     #[test]
     fn wait_for_visibility_toggle_once_then_yield_to_the_game() {
-        assert_eq!(next(false, true, false, true, 0), Action::Wait);
-        assert_eq!(next(false, true, true, true, 1), Action::Dismiss);
-        assert_eq!(next(true, true, true, true, 2), Action::Wait);
-        assert_eq!(next(true, true, false, true, 3), Action::Wait);
-        assert_eq!(next(true, false, true, true, 3), Action::Wait);
-        assert_eq!(next(true, false, false, true, 4), Action::Finish);
-        assert_eq!(next(false, false, false, true, 1), Action::Cancel);
-        assert_eq!(next(true, false, false, false, 2), Action::Cancel);
-        assert_eq!(next(true, true, true, true, 16), Action::Cancel);
+        assert_eq!(next(false, true, false, true, false, 0), Action::Wait);
+        assert_eq!(next(false, true, true, true, false, 1), Action::Dismiss);
+        assert_eq!(next(true, true, true, true, false, 2), Action::Wait);
+        assert_eq!(next(true, true, false, true, false, 3), Action::Wait);
+        assert_eq!(next(true, false, true, true, true, 3), Action::Wait);
+        assert_eq!(next(true, false, false, true, true, 4), Action::Finish);
+        assert_eq!(next(false, false, false, true, false, 1), Action::Cancel);
+        // A native Start that flashed over the game and returned focus to it
+        // still opens our Start.
+        assert_eq!(next(false, false, false, true, true, 1), Action::Finish);
+        assert_eq!(next(true, false, false, false, false, 2), Action::Cancel);
+        assert_eq!(next(true, true, true, true, false, 16), Action::Cancel);
     }
 }

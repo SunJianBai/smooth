@@ -1,4 +1,4 @@
-//! Per-user, interactive logon. No password, elevated token or startup helper.
+//! Per-user, interactive logon with highest privileges.
 use super::{exe, wrong, Done, APPROVED, RUN};
 use smooth_core::APP;
 use smooth_platform::util;
@@ -34,7 +34,7 @@ fn definition(user: &str, file: &Path) -> String {
         r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Description>Smooth-S interactive logon</Description></RegistrationInfo>
 <Triggers><LogonTrigger><UserId>{user}</UserId><Delay>PT0S</Delay></LogonTrigger></Triggers>
-<Principals><Principal id="User"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+<Principals><Principal id="User"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
 <Actions Context="User"><Exec><Command>{command}</Command><Arguments>--logon</Arguments></Exec></Actions></Task>"#
     )
@@ -168,7 +168,7 @@ fn task_is_interactive_and_escapes_paths() {
     assert!(xml.contains("PC\\A&amp;B"));
     assert!(xml.contains(r"<Command>D:\A &amp; B\中文\smooth.exe</Command>"));
     assert!(xml.contains("<Delay>PT0S</Delay>"));
-    assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+    assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
 }
 
 #[test]

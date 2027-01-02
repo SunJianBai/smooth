@@ -3,10 +3,13 @@
 use crate::Post;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -426,6 +429,70 @@ thread_local! {
 
 const OURS: usize = 0x534d_4f4f;
 
+/// Whether the low-level hook has Win down and when it last saw it let go. The hook is a
+/// lower-integrity observer than the ghost window Windows puts over an unresponsive game, so
+/// in that state the system may skip it altogether. Raw input still arrives; these let the
+/// fallback stay quiet whenever the hook already handled the press.
+static HOOK_WIN_DOWN: AtomicBool = AtomicBool::new(false);
+static HOOK_WIN_UP_AT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct RawWin {
+    down: bool,
+    at: u64,
+    other: bool,
+}
+impl RawWin {
+    /// Returns true for a standalone Win release that no hook event has covered.
+    fn key(&mut self, win: bool, down: bool, usable: bool, hook_down: bool, hook_up_at: u64, now: u64) -> bool {
+        if win {
+            if down {
+                if !self.down && usable && !hook_down {
+                    (self.down, self.other, self.at) = (true, false, now);
+                }
+            } else if self.down {
+                let emit = !self.other && !hook_down && hook_up_at < self.at;
+                self.down = false;
+                return emit;
+            }
+        } else if down && self.down {
+            self.other = true;
+        }
+        false
+    }
+}
+thread_local! {
+    static RAW_WIN: RefCell<RawWin> = RefCell::new(RawWin::default());
+}
+
+fn raw_keyboard(kb: &RAWKEYBOARD) {
+    let vk = kb.VKey;
+    if vk == 0 || vk == 0xFF || kb.ExtraInformation as usize == OURS {
+        return;
+    }
+    let win = matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN);
+    let down = kb.Flags & 0x01 == 0;
+    let usable = FULLSCREEN.load(Relaxed) && (WIN.load(Relaxed) || WIN_ONLY.load(Relaxed));
+    let emit = RAW_WIN.with(|r| r.borrow_mut().key(win, down, usable, HOOK_WIN_DOWN.load(Relaxed), HOOK_WIN_UP_AT.load(Relaxed), unsafe { GetTickCount64() }));
+    if emit && !held(&[VK_SHIFT, VK_CONTROL, VK_MENU]) {
+        STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(Key::Win)));
+    }
+}
+
+unsafe extern "system" fn raw_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_INPUT {
+            let mut raw = RAWINPUT::default();
+            let mut size = size_of::<RAWINPUT>() as u32;
+            let got = GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut raw as *mut _ as *mut _), &mut size, size_of::<RAWINPUTHEADER>() as u32);
+            if got != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+                raw_keyboard(&raw.data.keyboard);
+            }
+        }
+        DefWindowProcW(h, msg, w, l)
+    }
+}
+
 /// Windows did not take the last key that we slipped in, see `On::deaf`.
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
@@ -524,6 +591,14 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                if matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) {
+                    if down {
+                        HOOK_WIN_DOWN.store(true, Relaxed);
+                    } else {
+                        HOOK_WIN_DOWN.store(false, Relaxed);
+                        HOOK_WIN_UP_AT.store(GetTickCount64(), Relaxed);
+                    }
+                }
                 let mut on = On {
                     win_only: WIN_ONLY.load(Relaxed),
                     fullscreen: FULLSCREEN.load(Relaxed),
@@ -636,10 +711,20 @@ pub fn start(post: Post<Key>) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
         let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
+        let hi = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW { lpfnWndProc: Some(raw_proc), hInstance: hi.into(), lpszClassName: w!("SmoothRawKeys"), ..Default::default() };
+        let _ = RegisterClassW(&wc);
+        if let Ok(raw) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SmoothRawKeys"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) {
+            let dev = [RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: raw }];
+            let _ = RegisterRawInputDevices(&dev, size_of::<RAWINPUTDEVICE>() as u32);
+        }
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
         let _ = UnhookWindowsHookEx(h);
         THREAD.store(0, Relaxed);
     });
@@ -1318,6 +1403,38 @@ mod tests {
         m.step(ALT, true, &ALL, 5000, true);
         m.agree(TAB, Held { alt: true, ..none }, 5010);
         assert_eq!(m.step(TAB, true, &ALL, 5010, false).key, Some(Key::Switch(false)));
+    }
+    #[test]
+    fn raw_input_covers_a_win_press_the_hook_missed() {
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, true, false, 0, 100));
+        // A held key repeats; the second down must not restart the press.
+        assert!(!r.key(true, true, true, false, 0, 110));
+        assert!(r.key(true, false, true, false, 0, 160));
+        assert!(!r.key(true, false, true, false, 0, 170));
+    }
+    #[test]
+    fn raw_input_stays_out_of_the_hooks_way() {
+        // The hook saw the same press, in either order.
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, true, true, 0, 100));
+        assert!(!r.key(true, false, true, false, 160, 161));
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, true, false, 0, 100));
+        assert!(!r.key(true, false, true, false, 160, 161));
+        // The hook is still holding it when raw input reports the release.
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, true, false, 0, 100));
+        assert!(!r.key(true, false, true, true, 0, 160));
+        // Not in fullscreen, or with Win taking turned off.
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, false, false, 0, 100));
+        assert!(!r.key(true, false, false, false, 0, 160));
+        // Win together with another key is a shortcut, not Start.
+        let mut r = RawWin::default();
+        assert!(!r.key(true, true, true, false, 0, 100));
+        assert!(!r.key(false, true, true, false, 0, 120));
+        assert!(!r.key(true, false, true, false, 0, 160));
     }
     #[test]
     fn real_win_and_alt_together_open_nothing() {

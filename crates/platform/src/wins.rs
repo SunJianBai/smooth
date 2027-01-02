@@ -975,6 +975,16 @@ pub fn start_host(h: isize) -> bool {
     process_path(pid(source)).is_some_and(|path| launcher_exe(&path))
 }
 
+/// The shell's own visible Start panel host (not Search or the task view).
+pub fn start_menu_host(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    let w = hwnd(h);
+    let source = if class(w) == "ApplicationFrameWindow" { unsafe { FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None) }.unwrap_or(w) } else { w };
+    process_path(pid(source)).is_some_and(|path| crate::util::file_stem(&path).eq_ignore_ascii_case("StartMenuExperienceHost"))
+}
+
 pub fn shell_transition(h: isize) -> bool {
     h == 0 || matches!(class(hwnd(h)).as_str(), "ForegroundStaging" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
